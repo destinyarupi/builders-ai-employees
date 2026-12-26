@@ -1,0 +1,465 @@
+// Read models for the Team page and each employee's five tabs
+// (Chats, Waiting on you, Routines, Memory, Activity), plus owner notes,
+// question answers, and Social Media Manager "What I did" updates.
+import * as db from './db';
+import { getEmployee, listEmployees } from './employees';
+import type { DayCode, EmployeeDefinition } from './employees';
+import { HttpError } from './http';
+import * as settings from './settings';
+
+const DAY_INDEX: Record<DayCode, number> = {
+  sun: 0,
+  mon: 1,
+  tue: 2,
+  wed: 3,
+  thu: 4,
+  fri: 5,
+  sat: 6,
+};
+
+const DAY_LABEL: Record<string, string> = {
+  sun: 'Sun',
+  mon: 'Mon',
+  tue: 'Tue',
+  wed: 'Wed',
+  thu: 'Thu',
+  fri: 'Fri',
+  sat: 'Sat',
+};
+
+interface RoutineRow {
+  employee: string;
+  routine_key: string;
+  enabled: boolean;
+  days: string[];
+  run_time: string;
+  last_run_on: string | null;
+  last_run_at: string | null;
+  last_status: string | null;
+  avg_cost: number | null;
+  measured_runs: number;
+}
+
+export interface RoutineView {
+  key: string;
+  name: string;
+  about: string;
+  enabled: boolean;
+  days: string[];
+  days_label: string;
+  run_time: string;
+  last_run_on: string | null;
+  last_run_at: string | null;
+  last_status: string | null;
+  avg_cost: number | null;
+  measured_runs: number;
+  expected_cost_label: string;
+}
+
+export interface TeamCard {
+  id: string;
+  default_title: string;
+  display_name: string;
+  short_role: string;
+  what_it_brings: string;
+  what_owner_does: string;
+  avatar: string;
+  recommended_first: boolean;
+  needs_accounts: string;
+  started: boolean;
+  waiting_count: number;
+  last_did: { body: string; at: string; is_sample: boolean } | null;
+  next_routine: { name: string; label: string; enabled: boolean } | null;
+  month_cost: number;
+  routines_enabled: number;
+  routines_total: number;
+}
+
+export interface TeamOverview {
+  setup_done: boolean;
+  first_employee: string;
+  timezone: string;
+  monthly_limit: number;
+  month_spend: number;
+  waiting_total: number;
+  sample_count: number;
+  claude_configured: boolean;
+  gateway_configured: boolean;
+  employees: TeamCard[];
+}
+
+function formatDays(days: string[]): string {
+  const clean = days.map((d) => DAY_LABEL[d] || d);
+  if (clean.length === 5 && ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].every((d) => clean.includes(d))) {
+    return 'Weekdays';
+  }
+  if (clean.length === 7) return 'Every day';
+  return clean.join(', ');
+}
+
+function expectedCostLabel(avg: number | null, measured: number): string {
+  if (measured > 0 && avg !== null && Number.isFinite(avg)) {
+    return `about $${avg.toFixed(2)}`;
+  }
+  return 'not measured yet';
+}
+
+function localDayAndMinutes(tz: string): { day: number; minutes: number } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date());
+  const wk = (parts.find((p) => p.type === 'weekday')?.value || 'Mon').slice(0, 3).toLowerCase() as DayCode;
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value || '0');
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value || '0');
+  return { day: DAY_INDEX[wk] ?? 1, minutes: hour * 60 + minute };
+}
+
+function minutesUntilRoutine(days: string[], runTime: string, now: { day: number; minutes: number }): number {
+  const [h, m] = runTime.split(':').map(Number);
+  const targetMin = (h || 0) * 60 + (m || 0);
+  let best = Infinity;
+  for (const d of days) {
+    const idx = DAY_INDEX[d as DayCode];
+    if (idx === undefined) continue;
+    let deltaDays = (idx - now.day + 7) % 7;
+    if (deltaDays === 0 && targetMin <= now.minutes) deltaDays = 7;
+    const total = deltaDays * 1440 + (targetMin - now.minutes);
+    if (total < best) best = total;
+  }
+  return best;
+}
+
+function buildRoutineViews(emp: EmployeeDefinition, rows: RoutineRow[]): RoutineView[] {
+  const byKey = new Map(rows.map((r) => [r.routine_key, r]));
+  return emp.routines.map((spec) => {
+    const row = byKey.get(spec.key);
+    const days = row ? row.days : spec.days;
+    const runTime = row ? row.run_time : spec.time;
+    const avg = row ? row.avg_cost : null;
+    const measured = row ? row.measured_runs : 0;
+    return {
+      key: spec.key,
+      name: spec.name,
+      about: spec.about,
+      enabled: row ? row.enabled : false,
+      days,
+      days_label: formatDays(days),
+      run_time: runTime,
+      last_run_on: row ? row.last_run_on : null,
+      last_run_at: row ? row.last_run_at : null,
+      last_status: row ? row.last_status : null,
+      avg_cost: avg,
+      measured_runs: measured,
+      expected_cost_label: expectedCostLabel(avg, measured),
+    };
+  });
+}
+
+function pickNextRoutine(routines: RoutineView[], tz: string): { name: string; label: string; enabled: boolean } | null {
+  const active = routines.filter((r) => r.enabled);
+  const pool = active.length ? active : routines;
+  if (!pool.length) return null;
+  const now = localDayAndMinutes(tz);
+  let best = pool[0];
+  let bestDelta = minutesUntilRoutine(best.days, best.run_time, now);
+  for (const r of pool.slice(1)) {
+    const delta = minutesUntilRoutine(r.days, r.run_time, now);
+    if (delta < bestDelta) {
+      best = r;
+      bestDelta = delta;
+    }
+  }
+  return {
+    name: best.name,
+    label: `${best.days_label} at ${best.run_time}`,
+    enabled: active.length > 0,
+  };
+}
+
+export async function getOverview(): Promise<TeamOverview> {
+  await settings.ensureRoutines();
+  const snap = await settings.getSnapshot();
+  const tz = snap.general.timezone;
+
+  const [
+    draftCounts,
+    questionCounts,
+    researchCount,
+    shotCount,
+    lastLogs,
+    monthCosts,
+    routineRows,
+    sampleCounts,
+  ] = await Promise.all([
+    db.query<{ employee: string; n: number }>(
+      "SELECT employee, count(*)::int AS n FROM employee_drafts WHERE status IN ('waiting', 'unsure') GROUP BY employee",
+    ),
+    db.query<{ employee: string; n: number }>(
+      "SELECT employee, count(*)::int AS n FROM employee_questions WHERE status = 'open' GROUP BY employee",
+    ),
+    db.query<{ n: number }>("SELECT count(*)::int AS n FROM research WHERE status = 'new'"),
+    db.query<{ n: number }>("SELECT count(*)::int AS n FROM shots WHERE status = 'wanted'"),
+    db.query<{ employee: string; body: string; at: string; is_sample: boolean }>(
+      `SELECT DISTINCT ON (employee) employee, body, at, is_sample
+       FROM employee_log
+       WHERE kind IN ('did', 'note')
+       ORDER BY employee, id DESC`,
+    ),
+    db.query<{ employee: string; cost: number }>(
+      `SELECT employee, COALESCE(sum(cost), 0)::double precision AS cost
+       FROM employee_chats
+       WHERE asked_at >= date_trunc('month', now() AT TIME ZONE $1) AT TIME ZONE $1
+       GROUP BY employee`,
+      [tz],
+    ),
+    db.query<RoutineRow>('SELECT * FROM employee_routines'),
+    db.query<{ n: number }>(
+      `SELECT (
+         (SELECT count(*) FROM employee_threads WHERE is_sample = true) +
+         (SELECT count(*) FROM employee_drafts WHERE is_sample = true) +
+         (SELECT count(*) FROM research WHERE is_sample = true) +
+         (SELECT count(*) FROM outreach WHERE is_sample = true) +
+         (SELECT count(*) FROM jobs WHERE is_sample = true) +
+         (SELECT count(*) FROM posts WHERE is_sample = true)
+       )::int AS n`,
+    ),
+  ]);
+
+  const draftMap = new Map(draftCounts.rows.map((r) => [r.employee, r.n]));
+  const questionMap = new Map(questionCounts.rows.map((r) => [r.employee, r.n]));
+  const logMap = new Map(lastLogs.rows.map((r) => [r.employee, { body: r.body, at: r.at, is_sample: r.is_sample }]));
+  const costMap = new Map(monthCosts.rows.map((r) => [r.employee, Number(r.cost) || 0]));
+  const routinesByEmp = new Map<string, RoutineRow[]>();
+  for (const row of routineRows.rows) {
+    const arr = routinesByEmp.get(row.employee) || [];
+    arr.push(row);
+    routinesByEmp.set(row.employee, arr);
+  }
+  const profileMap = new Map(snap.employees.map((p) => [p.id, p]));
+
+  const newResearch = researchCount.rows[0]?.n || 0;
+  const wantedShots = shotCount.rows[0]?.n || 0;
+
+  let waitingTotal = 0;
+  let monthSpend = 0;
+
+  const cards: TeamCard[] = listEmployees().map((emp) => {
+    const profile = profileMap.get(emp.id);
+    const rViews = buildRoutineViews(emp, routinesByEmp.get(emp.id) || []);
+    let waiting = (draftMap.get(emp.id) || 0) + (questionMap.get(emp.id) || 0);
+    if (emp.workTable === 'research') waiting += newResearch;
+    if (emp.workTable === 'posts') waiting += wantedShots;
+    const cost = Math.round((costMap.get(emp.id) || 0) * 10000) / 10000;
+    waitingTotal += waiting;
+    monthSpend += cost;
+    return {
+      id: emp.id,
+      default_title: emp.defaultTitle,
+      display_name: profile?.display_name || emp.defaultTitle,
+      short_role: emp.shortRole,
+      what_it_brings: emp.whatItBrings,
+      what_owner_does: emp.whatOwnerDoes,
+      avatar: profile?.avatar || emp.avatar,
+      recommended_first: Boolean(emp.recommendedFirst),
+      needs_accounts: emp.needsAccounts,
+      started: Boolean(profile?.started),
+      waiting_count: waiting,
+      last_did: logMap.get(emp.id) || null,
+      next_routine: pickNextRoutine(rViews, tz),
+      month_cost: cost,
+      routines_enabled: rViews.filter((r) => r.enabled).length,
+      routines_total: rViews.length,
+    };
+  });
+
+  return {
+    setup_done: snap.general.setup_done,
+    first_employee: snap.general.first_employee,
+    timezone: tz,
+    monthly_limit: snap.general.monthly_limit,
+    month_spend: Math.round(monthSpend * 10000) / 10000,
+    waiting_total: waitingTotal,
+    sample_count: sampleCounts.rows[0]?.n || 0,
+    claude_configured: snap.claude_configured,
+    gateway_configured: snap.gateway_configured,
+    employees: cards,
+  };
+}
+
+export async function getEmployeeDetail(employeeId: string): Promise<Record<string, unknown>> {
+  const emp = getEmployee(employeeId);
+  if (!emp) throw new HttpError(404, 'Employee not found.');
+  await settings.ensureRoutines(emp.id);
+  const snap = await settings.getSnapshot();
+  const profile = snap.employees.find((p) => p.id === emp.id);
+  const tz = snap.general.timezone;
+
+  const [threads, chats, drafts, questions, routines, notes, logs, monthCostRow] = await Promise.all([
+    db.query('SELECT * FROM employee_threads WHERE employee = $1 ORDER BY updated_at DESC LIMIT 30', [emp.id]),
+    db.query('SELECT * FROM employee_chats WHERE employee = $1 ORDER BY asked_at DESC LIMIT 50', [emp.id]),
+    db.query('SELECT * FROM employee_drafts WHERE employee = $1 ORDER BY updated_at DESC LIMIT 40', [emp.id]),
+    db.query('SELECT * FROM employee_questions WHERE employee = $1 ORDER BY status ASC, asked_at DESC LIMIT 30', [emp.id]),
+    db.query<RoutineRow>('SELECT * FROM employee_routines WHERE employee = $1', [emp.id]),
+    db.query('SELECT * FROM employee_notes WHERE employee = $1 ORDER BY kind ASC, id DESC', [emp.id]),
+    db.query('SELECT * FROM employee_log WHERE employee = $1 OR told = $1 ORDER BY id DESC LIMIT 60', [emp.id]),
+    db.query<{ cost: number }>(
+      `SELECT COALESCE(sum(cost), 0)::double precision AS cost
+       FROM employee_chats
+       WHERE employee = $1 AND asked_at >= date_trunc('month', now() AT TIME ZONE $2) AT TIME ZONE $2`,
+      [emp.id, tz],
+    ),
+  ]);
+
+  let workItems: unknown[] = [];
+  let extraItems: unknown[] = [];
+  if (emp.workTable === 'research') {
+    workItems = (await db.query('SELECT * FROM research ORDER BY updated_at DESC LIMIT 40')).rows;
+  } else if (emp.workTable === 'outreach') {
+    workItems = (await db.query('SELECT * FROM outreach ORDER BY updated_at DESC LIMIT 40')).rows;
+    extraItems = (await db.query("SELECT * FROM passed_on WHERE employee = $1 ORDER BY created_at DESC LIMIT 40", [emp.id])).rows;
+  } else if (emp.workTable === 'jobs') {
+    workItems = (await db.query('SELECT * FROM jobs ORDER BY updated_at DESC LIMIT 40')).rows;
+    extraItems = (await db.query("SELECT * FROM passed_on WHERE employee = $1 ORDER BY created_at DESC LIMIT 40", [emp.id])).rows;
+  } else if (emp.workTable === 'posts') {
+    workItems = (await db.query('SELECT * FROM posts ORDER BY updated_at DESC LIMIT 40')).rows;
+    extraItems = (await db.query('SELECT * FROM shots ORDER BY updated_at DESC LIMIT 30')).rows;
+  }
+
+  return {
+    id: emp.id,
+    default_title: emp.defaultTitle,
+    display_name: profile?.display_name || emp.defaultTitle,
+    short_role: emp.shortRole,
+    what_it_brings: emp.whatItBrings,
+    what_owner_does: emp.whatOwnerDoes,
+    avatar: profile?.avatar || emp.avatar,
+    has_custom_avatar: Boolean(profile?.has_custom_avatar),
+    needs_accounts: emp.needsAccounts,
+    started: Boolean(profile?.started),
+    supports_owner_updates: Boolean(emp.supportsOwnerUpdates),
+    work_table: emp.workTable || null,
+    claude_configured: snap.claude_configured,
+    gateway_configured: snap.gateway_configured,
+    month_cost: Math.round((Number(monthCostRow.rows[0]?.cost) || 0) * 10000) / 10000,
+    monthly_limit: snap.general.monthly_limit,
+    setup_questions: emp.setupQuestions,
+    setup_answers: profile?.answers || {},
+    note_limits: emp.noteLimits,
+    threads: threads.rows,
+    chats: chats.rows,
+    drafts: drafts.rows,
+    questions: questions.rows,
+    routines: buildRoutineViews(emp, routines.rows),
+    notes: notes.rows,
+    activity: logs.rows,
+    work_items: workItems,
+    extra_items: extraItems,
+  };
+}
+
+export async function addNote(employeeId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const emp = getEmployee(employeeId);
+  if (!emp) throw new HttpError(404, 'Employee not found.');
+  const kind = typeof body.kind === 'string' ? body.kind.trim() : '';
+  const limit = emp.noteLimits[kind];
+  if (!limit) {
+    throw new HttpError(400, `Note kind must be one of: ${Object.keys(emp.noteLimits).join(', ')}`);
+  }
+  const text = typeof body.body === 'string' ? body.body.trim() : '';
+  if (!text) throw new HttpError(400, 'Note text cannot be empty.');
+  if (text.length > limit.maxChars) {
+    throw new HttpError(400, `That note is ${text.length} characters; the limit for ${kind} is ${limit.maxChars}.`);
+  }
+  if (kind === 'voice') {
+    const { rows } = await db.query(
+      `INSERT INTO employee_notes (employee, kind, body, is_sample)
+       VALUES ($1, 'voice', $2, false)
+       ON CONFLICT (employee) WHERE kind = 'voice' AND is_sample = false
+       DO UPDATE SET body = EXCLUDED.body, at = now()
+       RETURNING *`,
+      [emp.id, text],
+    );
+    return rows[0];
+  }
+  const countRes = await db.query<{ n: number }>(
+    'SELECT count(*)::int AS n FROM employee_notes WHERE employee = $1 AND kind = $2 AND is_sample = false',
+    [emp.id, kind],
+  );
+  if ((countRes.rows[0]?.n || 0) >= limit.maxCount) {
+    throw new HttpError(409, `There is room for ${limit.maxCount} ${kind} notes. Edit or delete one first.`);
+  }
+  const { rows } = await db.query(
+    'INSERT INTO employee_notes (employee, kind, body, is_sample) VALUES ($1, $2, $3, false) RETURNING *',
+    [emp.id, kind, text],
+  );
+  return rows[0];
+}
+
+export async function updateNote(employeeId: string, noteId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const emp = getEmployee(employeeId);
+  if (!emp) throw new HttpError(404, 'Employee not found.');
+  const existing = await db.query<{ id: number; kind: string }>(
+    'SELECT id, kind FROM employee_notes WHERE id = $1 AND employee = $2',
+    [Number(noteId), emp.id],
+  );
+  const row = existing.rows[0];
+  if (!row) throw new HttpError(404, 'Note not found.');
+  const limit = emp.noteLimits[row.kind];
+  const maxChars = limit ? limit.maxChars : 2000;
+  const text = typeof body.body === 'string' ? body.body.trim() : '';
+  if (!text) throw new HttpError(400, 'Note text cannot be empty.');
+  if (text.length > maxChars) {
+    throw new HttpError(400, `That note is ${text.length} characters; the limit is ${maxChars}.`);
+  }
+  const { rows } = await db.query(
+    'UPDATE employee_notes SET body = $1, at = now() WHERE id = $2 AND employee = $3 RETURNING *',
+    [text, Number(noteId), emp.id],
+  );
+  return rows[0];
+}
+
+export async function deleteNote(employeeId: string, noteId: string): Promise<void> {
+  const emp = getEmployee(employeeId);
+  if (!emp) throw new HttpError(404, 'Employee not found.');
+  const res = await db.query('DELETE FROM employee_notes WHERE id = $1 AND employee = $2', [Number(noteId), emp.id]);
+  if (!res.rowCount) throw new HttpError(404, 'Note not found.');
+}
+
+export async function answerQuestion(employeeId: string, questionId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const emp = getEmployee(employeeId);
+  if (!emp) throw new HttpError(404, 'Employee not found.');
+  const answer = typeof body.answer === 'string' ? body.answer.trim() : '';
+  if (!answer || answer.length > 2600) {
+    throw new HttpError(400, 'Answer must be 1 to 2600 characters.');
+  }
+  const { rows } = await db.query(
+    `UPDATE employee_questions
+     SET answer = $1, status = 'answered', answered_at = now()
+     WHERE id = $2 AND employee = $3
+     RETURNING *`,
+    [answer, Number(questionId), emp.id],
+  );
+  if (!rows[0]) throw new HttpError(404, 'Question not found.');
+  return rows[0];
+}
+
+export async function addOwnerUpdate(employeeId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const emp = getEmployee(employeeId);
+  if (!emp) throw new HttpError(404, 'Employee not found.');
+  if (!emp.supportsOwnerUpdates) {
+    throw new HttpError(400, 'This employee does not accept "What I did" updates.');
+  }
+  const text = typeof body.body === 'string' ? body.body.trim() : '';
+  if (!text || text.length > 2000) {
+    throw new HttpError(400, 'Update text must be 1 to 2000 characters.');
+  }
+  const { rows } = await db.query(
+    "INSERT INTO employee_log (employee, kind, body, is_sample) VALUES ($1, 'owner', $2, false) RETURNING *",
+    [emp.id, text],
+  );
+  return rows[0];
+}

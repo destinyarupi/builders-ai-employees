@@ -1,0 +1,123 @@
+import { COMMON_NOTE_LIMITS } from './types';
+import type { EmployeeDefinition } from './types';
+
+export const social: EmployeeDefinition = {
+  id: 'social',
+  defaultTitle: 'Social Media Manager',
+  shortRole: 'Post ideas, drafts in your voice, and weekly trends',
+  whatItBrings: 'Post ideas and drafts in your voice, weekly trends',
+  whatOwnerDoes: 'Approve each post',
+  avatar: '/avatars/social.svg',
+  needsAccounts: 'Works with Copy and "I sent it" right away. Paste writing samples to build your voice file, and connect an optional gateway to publish.',
+  skills: ['ideas', 'post', 'voice'],
+  tools: ['read_updates', 'save_post', 'save_shot', 'save_trend', 'compare_edits'],
+  routines: [
+    {
+      key: 'trends',
+      name: 'Trends',
+      about: 'Uses web search around your topics to surface rising discussions and draft angles.',
+      days: ['mon'],
+      time: '05:30',
+    },
+    {
+      key: 'personal',
+      name: 'Write your next personal post',
+      about: 'Turns your recent updates and shared log notes into a personal draft planned for 14:00 next day.',
+      days: ['sun', 'tue', 'thu'],
+      time: '06:30',
+    },
+    {
+      key: 'company',
+      name: 'Write your next company post',
+      about: 'Writes a company post draft from real work, launches, or industry news planned for 14:00 next day.',
+      days: ['mon', 'wed'],
+      time: '06:30',
+    },
+    {
+      key: 'review',
+      name: 'Weekly review',
+      about: 'Compares drafts against your final edits to save voice lessons and review the last 30 days.',
+      days: ['fri'],
+      time: '16:00',
+    },
+  ],
+  noteLimits: {
+    ...COMMON_NOTE_LIMITS,
+    subject: { maxChars: 200, maxCount: 3, label: 'Core topics' },
+    creator: { maxChars: 500, maxCount: 30, label: 'Creators you follow' },
+    voice: { maxChars: 6000, maxCount: 1, label: 'Your writing voice' },
+  },
+  workTable: 'posts',
+  supportsOwnerUpdates: true,
+  setupQuestions: [
+    {
+      key: 'accounts',
+      label: 'Which accounts does it write for? Which of them do you post to by hand?',
+      suggested: 'Start with one platform and post by hand until the voice feels right.',
+      skipNote: 'Without this, drafts default to one plain LinkedIn personal post.',
+      multiline: true,
+    },
+    {
+      key: 'cadence',
+      label: 'How often, on which days, and at what time?',
+      suggested: 'Monday, Wednesday, and Friday at 14:00.',
+      skipNote: 'Without this, default routine times apply.',
+    },
+    {
+      key: 'topics',
+      label: 'What should people know you for? (Three topics, no more.)',
+      suggested: '',
+      skipNote: 'Without this, Monday trends will have no topics to search.',
+      multiline: true,
+    },
+    {
+      key: 'post_mix',
+      label: 'What mix of posts do you want?',
+      suggested: 'Half real work, half news, tools, opinions, and small real moments.',
+      skipNote: 'Without this, it defaults to half real work and half commentary.',
+    },
+    {
+      key: 'off_limits',
+      label: 'What is off limits in posts?',
+      suggested: 'Client names, your employer, personal money, politics, and where you live.',
+      skipNote: 'Without this, only the workspace never-write list is blocked.',
+      multiline: true,
+    },
+    {
+      key: 'tone',
+      label: 'How should it sound?',
+      suggested: 'Like you talking: short, plain, and honest.',
+      skipNote: 'Without this, it uses plain everyday wording until you paste voice samples.',
+    },
+    {
+      key: 'visuals',
+      label: 'Which pictures may it use?',
+      suggested: 'Real photos first, then simple graphics in your colors. Never a fake AI photo of you.',
+      skipNote: 'Without this, it asks for real photos or short screen clips when needed.',
+    },
+    {
+      key: 'on_camera',
+      label: 'Do you want to be on camera?',
+      suggested: 'If not, film your screen or workspace for 5 to 15 seconds and record voice after.',
+      skipNote: 'Without this, clip requests default to screen or workspace shots.',
+    },
+    {
+      key: 'holidays',
+      label: 'Do you want holiday posts, and for which countries?',
+      suggested: 'No holiday posts unless I ask.',
+      skipNote: 'Without this, holiday posts stay off.',
+    },
+    {
+      key: 'paid_api_limit',
+      label: 'How much may it spend on paid social reading APIs once added?',
+      suggested: '$0 at first (this version uses web search only for trends).',
+      skipNote: 'Without this, paid social API spend stays at $0.',
+    },
+    {
+      key: 'approver',
+      label: 'Who approves?',
+      suggested: 'You, every post. Nothing publishes without your approval.',
+      skipNote: 'Approval is always enforced on the server regardless of this answer.',
+    },
+  ],
+};

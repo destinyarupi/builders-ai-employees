@@ -1,0 +1,16 @@
+{
+  "name": "Builder's AI Employees",
+  "ownerName": "Owner",
+  "logo": "/logo.svg",
+  "accentColor": "#3e6ae1",
+  "currency": {
+    "code": "USD",
+    "symbol": "$",
+    "locale": "en-US"
+  },
+  "timezone": "UTC",
+  "models": {
+    "everyday": "claude-sonnet-5-6",
+    "deep": "claude-opus-5-6"
+  }
+}

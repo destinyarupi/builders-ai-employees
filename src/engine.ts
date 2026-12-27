@@ -11,7 +11,7 @@ import { getEmployee, listEmployees } from './employees';
 import type { EmployeeDefinition } from './employees';
 import { HttpError, errorMessage, isHttpError } from './http';
 import { ProofTracker } from './proof';
-import { buildResearcherTools } from './researcher';
+import { buildResearcherTools, releaseClaimedOwnerIdea } from './researcher';
 import * as settings from './settings';
 import * as spend from './spend';
 import type { UsageMap } from './spend';
@@ -56,6 +56,7 @@ interface StepEntry {
 }
 
 interface TurnState {
+  chatId: number;
   employee: EmployeeDefinition;
   model: string;
   effort: EffortLevel;
@@ -500,6 +501,7 @@ function buildToolsFor(emp: EmployeeDefinition, mayAskColleague: boolean): Recor
           },
         ];
         const answer = await runToolLoop(colleague, colleagueMessages, {
+          chatId: 0,
           mayAskColleague: false,
           say: turn.say,
           bill: turn.bill,
@@ -550,6 +552,7 @@ function buildToolsFor(emp: EmployeeDefinition, mayAskColleague: boolean): Recor
       doing: handler.doing,
       run: (input, turn) =>
         handler.run(input, {
+          chatId: turn.chatId,
           proof: turn.proof,
           markOutsideText,
         }),
@@ -626,6 +629,7 @@ export async function runToolLoop(
   emp: EmployeeDefinition,
   messages: ClaudeMessage[],
   options: {
+    chatId?: number;
     mayAskColleague: boolean;
     say: TurnState['say'];
     bill: TurnState['bill'];
@@ -635,6 +639,7 @@ export async function runToolLoop(
   const toolSpecs = Object.values(tools).map((t) => t.spec);
   const system = standingInstructions(emp);
   const turn: TurnState = {
+    chatId: options.chatId ?? 0,
     employee: emp,
     model: config.brand.models.everyday,
     effort: 'medium',
@@ -810,6 +815,7 @@ async function executeRun(row: ChatRow): Promise<void> {
     });
 
     const answer = await runToolLoop(emp, messages, {
+      chatId: row.id,
       mayAskColleague: true,
       say,
       bill,
@@ -821,6 +827,10 @@ async function executeRun(row: ChatRow): Promise<void> {
        WHERE id = $1`,
       [row.id, answer, JSON.stringify(steps)],
     );
+    // If the run claimed an owner idea in list_findings but never saved a finding, put it back in the queue.
+    if (row.employee === 'researcher') {
+      await releaseClaimedOwnerIdea(row.id);
+    }
     if (row.thread_id) {
       await db.query('UPDATE employee_threads SET updated_at = now() WHERE id = $1', [row.thread_id]);
     }
@@ -848,6 +858,9 @@ async function executeRun(row: ChatRow): Promise<void> {
        WHERE id = $1`,
       [row.id, safeMsg, JSON.stringify(steps)],
     );
+    if (row.employee === 'researcher') {
+      await releaseClaimedOwnerIdea(row.id);
+    }
     if (row.routine_key && routineFinishHook) {
       await routineFinishHook({
         employee: row.employee,
@@ -1050,17 +1063,27 @@ export async function retryChat(employeeId: string, chatId: string): Promise<Rec
     }
 
     // Keep the failed run and its recorded cost intact, and queue one fresh attempt in the same thread.
-    const created = await client.query<{ id: number }>(
-      `INSERT INTO employee_chats (thread_id, employee, routine_key, draft_id, question, status, is_sample)
-       VALUES ($1, $2, $3, $4, $5, 'queued', false)
-       RETURNING id`,
-      [prev.thread_id, emp.id, prev.routine_key, prev.draft_id, prev.question],
-    );
+    let createdId: number;
+    try {
+      const created = await client.query<{ id: number }>(
+        `INSERT INTO employee_chats (thread_id, employee, routine_key, draft_id, question, status, is_sample)
+         VALUES ($1, $2, $3, $4, $5, 'queued', false)
+         RETURNING id`,
+        [prev.thread_id, emp.id, prev.routine_key, prev.draft_id, prev.question],
+      );
+      createdId = created.rows[0].id;
+    } catch (err) {
+      const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      if (code === '23505') {
+        throw new HttpError(409, 'This routine is already queued or running. Wait for it to finish before retrying.');
+      }
+      throw err;
+    }
     await client.query(
       'UPDATE employee_chats SET retried_by_id = $2 WHERE id = $1 AND retried_by_id IS NULL',
-      [prev.id, created.rows[0].id],
+      [prev.id, createdId],
     );
-    return created.rows[0].id;
+    return createdId;
   });
 
   await drain(emp.id);
@@ -1068,16 +1091,59 @@ export async function retryChat(employeeId: string, chatId: string): Promise<Rec
   return refreshed.rows[0];
 }
 
-// Called on startup: interrupted working runs fail cleanly (keeping their cost), and queued runs resume.
+// Called on startup: interrupted working runs fail cleanly (keeping their cost),
+// affected routines record the failure so alerts appear on the page and team card,
+// any claimed owner idea returns to the queue, and queued runs resume.
 export async function recoverOnStartup(): Promise<{ failedCount: number; resumedEmployees: string[] }> {
-  const failed = await db.query<{ id: number }>(
+  const restartError = 'The server restarted while this run was in progress. Press Try again to run it again.';
+  const failed = await db.query<{
+    id: number;
+    employee: string;
+    routine_key: string | null;
+    cost: number;
+  }>(
     `UPDATE employee_chats
      SET status = 'failed',
-         error = 'The server restarted while this run was in progress. Press Try again to run it again.',
+         error = $1,
          finished_at = now()
      WHERE status = 'working' AND is_sample = false
-     RETURNING id`,
+     RETURNING id, employee, routine_key, cost`,
+    [restartError],
   );
+
+  for (const row of failed.rows) {
+    if (row.employee === 'researcher') {
+      await releaseClaimedOwnerIdea(row.id);
+    }
+    if (row.routine_key) {
+      if (routineFinishHook) {
+        await routineFinishHook({
+          employee: row.employee,
+          routineKey: row.routine_key,
+          chatId: row.id,
+          status: 'failed',
+          cost: Number(row.cost) || 0,
+          summary: null,
+          error: restartError,
+        });
+      } else {
+        await db.query(
+          `UPDATE employee_routines
+           SET last_run_at = now(),
+               last_status = 'failed',
+               last_error = $3,
+               last_summary = NULL,
+               last_cost = $4,
+               last_chat_id = $5,
+               deferred_due_on = NULL,
+               updated_at = now()
+           WHERE employee = $1 AND routine_key = $2`,
+          [row.employee, row.routine_key, restartError, Number(row.cost) || 0, row.id],
+        );
+      }
+    }
+  }
+
   const queued = await db.query<{ employee: string }>(
     "SELECT DISTINCT employee FROM employee_chats WHERE status = 'queued' AND is_sample = false",
   );

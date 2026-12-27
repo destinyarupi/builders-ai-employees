@@ -128,6 +128,12 @@
     monthly_limit: number;
     setup_questions: SetupQuestion[];
     setup_answers: Record<string, string>;
+    research_limits?: {
+      max_v1_days: number;
+      max_monthly_cost: number;
+      used_default_time: boolean;
+      used_default_cost: boolean;
+    };
     note_limits: Record<string, { maxChars: number; maxCount: number; label: string }>;
     threads: Array<{
       id: number;
@@ -1320,7 +1326,7 @@
       const findingId = Number(item.id);
       const isDrop = item.verdict === 'drop';
 
-      async function sendDecision(decision: 'build' | 'later' | 'no'): Promise<void> {
+      async function sendDecision(decision: 'build' | 'later' | 'no' | 'reviewed'): Promise<void> {
         try {
           const res = await apiFetch<{ finding: Record<string, unknown>; build_brief: string | null }>(
             `/api/research/${findingId}/decide`,
@@ -1332,7 +1338,13 @@
             openBuildBriefDrawer(res.finding, res.build_brief || undefined);
           } else {
             drawer.close();
-            showToast(decision === 'later' ? 'Saved for later.' : 'Marked as no.');
+            showToast(
+              decision === 'reviewed'
+                ? 'Marked as reviewed.'
+                : decision === 'later'
+                  ? 'Saved for later.'
+                  : 'Marked as no.',
+            );
             await renderEmployee(id, 'waiting');
           }
         } catch (err) {
@@ -1358,6 +1370,11 @@
       );
 
       const footActions: Child[] = [];
+      if (item.needs_review) {
+        footActions.push(
+          el('button', { type: 'button', class: 'btn btn--sm', onClick: () => void sendDecision('reviewed') }, 'Mark reviewed'),
+        );
+      }
       if (!isDrop) {
         footActions.push(
           el('button', { type: 'button', class: 'btn btn--primary btn--sm', onClick: () => void sendDecision('build') }, 'Build it'),
@@ -1383,6 +1400,9 @@
       openDrawer(
         String(item.title || 'Research finding'),
         [
+          item.needs_review
+            ? el('div', { class: 'notice notice--sample' }, el('strong', undefined, 'Something changed, look again. '), 'New watchlist facts were saved beside your decision below.')
+            : null,
           facts,
           item.verdict_why ? el('p', { class: 'muted' }, String(item.verdict_why)) : null,
           item.problem ? el('h3', undefined, '1. The problem') : null,
@@ -1625,14 +1645,35 @@
             'data-chat-id': String(ch.id),
             'data-sig': chatSignature(ch),
           });
-          turn.append(
-            el(
-              'div',
-              { class: 'chat-bubble chat-bubble--owner' },
-              el('div', { class: 'chat-bubble__head' }, el('strong', undefined, 'You'), el('span', undefined, fmtDateTime(ch.asked_at))),
-              renderProse(ch.question),
-            ),
-          );
+          if (ch.routine_key) {
+            turn.append(
+              el(
+                'div',
+                { class: 'chat-bubble' },
+                el(
+                  'div',
+                  { class: 'chat-bubble__head' },
+                  el('strong', undefined, 'Routine'),
+                  el('span', undefined, fmtDateTime(ch.asked_at)),
+                ),
+                el(
+                  'details',
+                  { class: 'chat-steps-fold' },
+                  el('summary', undefined, 'Routine instructions'),
+                  renderProse(ch.question),
+                ),
+              ),
+            );
+          } else {
+            turn.append(
+              el(
+                'div',
+                { class: 'chat-bubble chat-bubble--owner' },
+                el('div', { class: 'chat-bubble__head' }, el('strong', undefined, 'You'), el('span', undefined, fmtDateTime(ch.asked_at))),
+                renderProse(ch.question),
+              ),
+            );
+          }
 
           const stepItems = Array.isArray(ch.steps) ? ch.steps : [];
 
@@ -2270,7 +2311,13 @@
                     el(
                       'div',
                       { class: 'row__main' },
-                      el('strong', undefined, String(item.title || 'Finding'), samplePill(item.is_sample)),
+                      el(
+                        'strong',
+                        undefined,
+                        String(item.title || 'Finding'),
+                        samplePill(item.is_sample),
+                        item.needs_review ? el('span', { class: 'pill pill--warn' }, 'Something changed, look again') : null,
+                      ),
                       el('span', { class: 'row__sub' }, String(item.verdict_why || item.problem || '')),
                     ),
                     el(
@@ -2644,6 +2691,89 @@
             watchCard.append(wList);
           }
           host.append(watchCard);
+        }
+
+        // Show the understood Build bar limits clearly and let the owner edit both numbers directly.
+        if (detail.research_limits) {
+          const lim = detail.research_limits;
+          const daysInput = el('input', {
+            id: 'bar-v1-days',
+            type: 'number',
+            min: '1',
+            max: '365',
+            step: '1',
+            value: String(lim.max_v1_days),
+          });
+          const costInput = el('input', {
+            id: 'bar-monthly-cost',
+            type: 'number',
+            min: '0',
+            max: '10000',
+            step: '1',
+            value: String(lim.max_monthly_cost),
+          });
+          const saveBarBtn = el('button', { type: 'submit', class: 'btn btn--primary btn--sm' }, 'Save limits');
+          const defaultNotes: string[] = [];
+          if (lim.used_default_time) defaultNotes.push('using default 14 days');
+          if (lim.used_default_cost) defaultNotes.push('using default $20/month');
+
+          const barForm = el(
+            'form',
+            {
+              class: 'limits-row',
+              onSubmit: async (ev) => {
+                ev.preventDefault();
+                const d = Number(daysInput.value);
+                const c = Number(costInput.value);
+                if (!Number.isInteger(d) || d < 1 || d > 365) {
+                  showToast('Version 1 days must be a whole number from 1 to 365.', true);
+                  return;
+                }
+                if (!Number.isFinite(c) || c < 0 || c > 10000) {
+                  showToast('Monthly running cost must be a dollar amount from 0 to 10000.', true);
+                  return;
+                }
+                saveBarBtn.disabled = true;
+                try {
+                  await apiFetch(`/api/employees/${encodeURIComponent(id)}/setup`, {
+                    method: 'PATCH',
+                    body: {
+                      answers: {
+                        v1_time: `${d} days`,
+                        running_cost: `$${c} a month`,
+                      },
+                    },
+                  });
+                  showToast('Build bar limits saved.');
+                  await renderEmployee(id, 'routines');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Could not save limits.', true);
+                  saveBarBtn.disabled = false;
+                }
+              },
+            },
+            el('div', undefined, el('label', { for: 'bar-v1-days' }, 'Max days for version 1'), daysInput),
+            el('div', undefined, el('label', { for: 'bar-monthly-cost' }, 'Max running cost (USD/month)'), costInput),
+            el('div', { class: 'limits-row__btn' }, saveBarBtn),
+          );
+
+          host.append(
+            el(
+              'div',
+              { class: 'card' },
+              el(
+                'div',
+                { class: 'card__head' },
+                el('h2', undefined, 'Build bar limits'),
+                el(
+                  'span',
+                  { class: 'muted' },
+                  `Understood as: up to ${lim.max_v1_days} days, up to ${fmtMoney(lim.max_monthly_cost)}/month${defaultNotes.length ? ` (${defaultNotes.join(', ')})` : ''}.`,
+                ),
+              ),
+              barForm,
+            ),
+          );
         }
         return;
       }

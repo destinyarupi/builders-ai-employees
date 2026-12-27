@@ -1,5 +1,6 @@
-// Product Researcher domain tools, owner idea queue, duplicate title checks,
-// decision actions (Build it / Later / No), and copyable build brief formatting.
+// Product Researcher domain tools, owner idea queue (tied to the run),
+// duplicate title checks, read_finding, watchlist updates that never overrule the owner,
+// decision actions (Build it / Later / No / Mark reviewed), and copyable build briefs.
 import type { CustomToolSpec } from './claude';
 import * as db from './db';
 import { HttpError } from './http';
@@ -11,14 +12,10 @@ import {
   type VerifiedProofItem,
 } from './proof';
 import * as settings from './settings';
-import {
-  ALL_FORUM_SOURCES,
-  readLowStarAppReviews,
-  searchForums,
-  type ForumSourceKey,
-} from './sources';
+import { ALL_FORUM_SOURCES, searchForums, type ForumSourceKey } from './sources';
 
 export interface ResearchToolContext {
+  chatId: number;
   proof: ProofTracker;
   markOutsideText: (source: string, content: string) => string;
 }
@@ -57,35 +54,102 @@ export function titleSimilarity(a: string, b: string): number {
   return union === 0 ? 0 : inter / union;
 }
 
-export async function getNextOwnerIdea(): Promise<OwnerIdeaItem | null> {
-  // 1. Check the setup question "first_idea" first, and use it only once.
-  const [firstIdea, alreadyUsed] = await Promise.all([
+// Claims at most ONE owner idea for a specific run (chatId) when list_findings hands it out.
+// If this run already claimed an idea, returns the same one. If the run fails, releaseClaimedOwnerIdea
+// puts it back in the queue so it is never lost or double-consumed.
+export async function claimOwnerIdeaForRun(chatId: number): Promise<OwnerIdeaItem | null> {
+  const chatTag = String(chatId);
+
+  // 1. Check setup first_idea first.
+  const [firstIdea, firstUsed, firstClaimedBy] = await Promise.all([
     settings.get('emp.researcher.q.first_idea'),
     settings.get('emp.researcher.first_idea_used'),
+    settings.get('emp.researcher.first_idea_claimed_by'),
   ]);
-  if (firstIdea && firstIdea.trim() && alreadyUsed !== 'true') {
-    return { source: 'setup', idea: firstIdea.trim() };
+  if (firstIdea && firstIdea.trim() && firstUsed !== 'true') {
+    if (!firstClaimedBy || firstClaimedBy === chatTag) {
+      if (firstClaimedBy !== chatTag && chatId > 0) {
+        await settings.put('emp.researcher.first_idea_claimed_by', chatTag);
+      }
+      return { source: 'setup', idea: firstIdea.trim() };
+    }
   }
 
-  // 2. Otherwise take the oldest queued idea from the "Research my idea" box.
+  // 2. Check if this run already claimed a queued research_ideas row.
+  if (chatId > 0) {
+    const existing = await db.query<{ id: number; idea: string }>(
+      "SELECT id, idea FROM research_ideas WHERE status = 'in_progress' AND claimed_by_chat_id = $1 AND is_sample = false ORDER BY id ASC LIMIT 1",
+      [chatId],
+    );
+    if (existing.rows[0]) {
+      return { source: 'queue', queueId: existing.rows[0].id, idea: existing.rows[0].idea };
+    }
+
+    // Atomically claim the oldest queued idea for this run.
+    const claimed = await db.query<{ id: number; idea: string }>(
+      `UPDATE research_ideas
+       SET status = 'in_progress', claimed_by_chat_id = $1
+       WHERE id = (
+         SELECT id FROM research_ideas
+         WHERE status = 'queued' AND is_sample = false
+         ORDER BY id ASC
+         LIMIT 1
+       )
+       RETURNING id, idea`,
+      [chatId],
+    );
+    if (claimed.rows[0]) {
+      return { source: 'queue', queueId: claimed.rows[0].id, idea: claimed.rows[0].idea };
+    }
+    return null;
+  }
+
+  // Read-only fallback if chatId <= 0
   const queued = await db.query<{ id: number; idea: string }>(
     "SELECT id, idea FROM research_ideas WHERE status = 'queued' AND is_sample = false ORDER BY id ASC LIMIT 1",
   );
-  if (queued.rows[0]) {
-    return { source: 'queue', queueId: queued.rows[0].id, idea: queued.rows[0].idea };
-  }
-  return null;
+  return queued.rows[0] ? { source: 'queue', queueId: queued.rows[0].id, idea: queued.rows[0].idea } : null;
 }
 
-export async function markOwnerIdeaUsed(item: OwnerIdeaItem, findingId: number): Promise<void> {
-  if (item.source === 'setup') {
+// Consumes ONLY the idea claimed by THIS run when the first finding is saved.
+// Returns true if this finding consumed the run's claimed owner idea.
+async function consumeClaimedOwnerIdea(chatId: number, findingId: number): Promise<boolean> {
+  if (chatId <= 0) return false;
+  const chatTag = String(chatId);
+
+  const [firstUsed, firstClaimedBy] = await Promise.all([
+    settings.get('emp.researcher.first_idea_used'),
+    settings.get('emp.researcher.first_idea_claimed_by'),
+  ]);
+  if (firstClaimedBy === chatTag && firstUsed !== 'true') {
     await settings.put('emp.researcher.first_idea_used', 'true');
-  } else if (item.queueId) {
-    await db.query(
-      "UPDATE research_ideas SET status = 'used', finding_id = $2, used_at = now() WHERE id = $1 AND status = 'queued'",
-      [item.queueId, findingId],
-    );
+    await settings.del('emp.researcher.first_idea_claimed_by');
+    return true;
   }
+
+  const res = await db.query<{ id: number }>(
+    `UPDATE research_ideas
+     SET status = 'used', finding_id = $2, used_at = now()
+     WHERE status = 'in_progress' AND claimed_by_chat_id = $1
+     RETURNING id`,
+    [chatId, findingId],
+  );
+  return res.rows.length > 0;
+}
+
+// Called when a run fails (or completes without saving any finding, or on startup recovery):
+// returns any still-unconsumed claimed idea back to the queue.
+export async function releaseClaimedOwnerIdea(chatId: number): Promise<void> {
+  if (chatId <= 0) return;
+  const chatTag = String(chatId);
+  const firstClaimedBy = await settings.get('emp.researcher.first_idea_claimed_by');
+  if (firstClaimedBy === chatTag) {
+    await settings.del('emp.researcher.first_idea_claimed_by');
+  }
+  await db.query(
+    "UPDATE research_ideas SET status = 'queued', claimed_by_chat_id = NULL WHERE status = 'in_progress' AND claimed_by_chat_id = $1",
+    [chatId],
+  );
 }
 
 export async function addOwnerIdea(body: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -97,7 +161,7 @@ export async function addOwnerIdea(body: Record<string, unknown>): Promise<Recor
     throw new HttpError(400, 'Idea must be 2000 characters or shorter.');
   }
   const openCount = await db.query<{ n: number }>(
-    "SELECT count(*)::int AS n FROM research_ideas WHERE status = 'queued' AND is_sample = false",
+    "SELECT count(*)::int AS n FROM research_ideas WHERE status IN ('queued', 'in_progress') AND is_sample = false",
   );
   if ((openCount.rows[0]?.n || 0) >= 10) {
     throw new HttpError(409, 'You already have 10 queued ideas waiting for research. Wait for one to run or delete one first.');
@@ -118,7 +182,7 @@ export async function deleteOwnerIdea(ideaId: string): Promise<void> {
 
 export async function listOwnerIdeas(): Promise<Array<Record<string, unknown>>> {
   const { rows } = await db.query(
-    "SELECT * FROM research_ideas WHERE status = 'queued' ORDER BY id ASC LIMIT 20",
+    "SELECT * FROM research_ideas WHERE status IN ('queued', 'in_progress') ORDER BY id ASC LIMIT 20",
   );
   return rows;
 }
@@ -184,11 +248,20 @@ export async function decideFinding(
   const id = Number(findingId);
   if (!Number.isSafeInteger(id) || id < 1) throw new HttpError(404, 'Finding not found.');
   const decision = typeof body.decision === 'string' ? body.decision.trim().toLowerCase() : '';
+  if (decision === 'reviewed') {
+    const { rows } = await db.query<Record<string, unknown>>(
+      'UPDATE research SET needs_review = false, updated_at = now() WHERE id = $1 RETURNING *',
+      [id],
+    );
+    const finding = rows[0];
+    if (!finding) throw new HttpError(404, 'Finding not found.');
+    return { finding, build_brief: null };
+  }
   if (decision !== 'build' && decision !== 'later' && decision !== 'no') {
-    throw new HttpError(400, 'decision must be one of: build, later, no.');
+    throw new HttpError(400, 'decision must be one of: build, later, no, reviewed.');
   }
   const { rows } = await db.query<Record<string, unknown>>(
-    'UPDATE research SET status = $2, updated_at = now() WHERE id = $1 RETURNING *',
+    'UPDATE research SET status = $2, needs_review = false, updated_at = now() WHERE id = $1 RETURNING *',
     [id, decision],
   );
   const finding = rows[0];
@@ -213,13 +286,44 @@ function reqText(val: unknown, field: string, max: number): string {
   return text;
 }
 
+function requireFiveReportParts(fields: {
+  who: string | null;
+  problem: string | null;
+  case_against: string | null;
+  pay_today: string | null;
+  rivals: string | null;
+  pricing: string | null;
+  build_scope: string | null;
+  build_stack: string | null;
+  build_steps: string | null;
+  launch_where: string | null;
+}): void {
+  const missing: string[] = [];
+  if (!fields.who) missing.push('who');
+  if (!fields.problem) missing.push('problem');
+  if (!fields.case_against) missing.push('case_against');
+  if (!fields.pay_today) missing.push('pay_today');
+  if (!fields.rivals) missing.push('rivals');
+  if (!fields.pricing) missing.push('pricing');
+  if (!fields.build_scope) missing.push('build_scope');
+  if (!fields.build_stack) missing.push('build_stack');
+  if (!fields.build_steps) missing.push('build_steps');
+  if (!fields.launch_where) missing.push('launch_where');
+  if (missing.length) {
+    throw new HttpError(
+      400,
+      `A "build" report requires all five parts. Missing: ${missing.join(', ')}.`,
+    );
+  }
+}
+
 export function buildResearcherTools(): Record<string, ResearchToolHandler> {
   return {
     search_forums: {
       spec: {
         name: 'search_forums',
         description:
-          'Search public forums (Hacker News, n8n Community, OpenAI Developer Community, Stack Exchange Software Recommendations) for real user complaints and software requests. Every returned post counts as opened proof.',
+          'Search official public APIs (Hacker News via Algolia, Software Recommendations on Stack Exchange) for real user complaints and software requests. Every returned post counts as opened proof. Use web_search and web_fetch for Reddit, app reviews, and other sites.',
         input_schema: {
           type: 'object',
           properties: {
@@ -227,7 +331,7 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
             sources: {
               type: 'array',
               items: { type: 'string', enum: [...ALL_FORUM_SOURCES] },
-              description: 'Optional subset of sources to search. Omit to search all four.',
+              description: 'Optional subset of sources to search (hackernews, softwarerecs). Omit to search both.',
             },
           },
           required: ['query'],
@@ -236,15 +340,16 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
       },
       doing: (input) => {
         const q = typeof input.query === 'string' ? input.query.trim().slice(0, 60) : '';
-        return q ? `Searching public forums for "${q}"` : 'Searching public forums';
+        return q ? `Searching Hacker News and Stack Exchange for "${q}"` : 'Searching public APIs';
       },
       run: async (input, ctx) => {
         const query = reqText(input.query, 'query', 160);
         let chosen: ForumSourceKey[] = [...ALL_FORUM_SOURCES];
         if (input.sources !== undefined) {
           if (!Array.isArray(input.sources)) throw new HttpError(400, 'sources must be an array.');
-          chosen = input.sources
-            .filter((s): s is ForumSourceKey => typeof s === 'string' && (ALL_FORUM_SOURCES as readonly string[]).includes(s));
+          chosen = input.sources.filter((s): s is ForumSourceKey =>
+            typeof s === 'string' && (ALL_FORUM_SOURCES as readonly string[]).includes(s),
+          );
           if (!chosen.length) {
             throw new HttpError(400, `sources must contain at least one of: ${ALL_FORUM_SOURCES.join(', ')}.`);
           }
@@ -268,7 +373,7 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
           for (const p of out.posts) {
             ctx.proof.recordOpened(p.url, `${p.author}: ${p.text}`, `source:${out.source}`);
             lines.push(
-              `- URL: ${p.url}\n  Author: ${p.author}${p.createdAt ? ` | Date: ${p.createdAt.slice(0, 10)}` : ''}\n  Text: ${p.text}`,
+              `- Source: ${p.attribution}\n  URL: ${p.url}\n  Author: ${p.author}${p.createdAt ? ` | Date: ${p.createdAt.slice(0, 10)}` : ''}\n  Text: ${p.text}`,
             );
           }
           sections.push(lines.join('\n'));
@@ -277,53 +382,7 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
         const note = failedNames.length
           ? `Note: ${failedNames.length} source(s) were unavailable: ${failedNames.join('; ')}. Mention missing sources in your note to the owner and continue with the other sources.\n\n`
           : '';
-        return ctx.markOutsideText('public forums', note + sections.join('\n\n'));
-      },
-    },
-
-    read_app_reviews: {
-      spec: {
-        name: 'read_app_reviews',
-        description:
-          'Search Apple App Store apps and read recent 1 to 3 star customer reviews. Every returned review counts as opened proof.',
-        input_schema: {
-          type: 'object',
-          properties: {
-            query: { type: 'string', description: 'App name or category to search if app_id is not known.' },
-            app_id: { type: 'string', description: 'Optional numeric Apple App Store ID.' },
-            country: { type: 'string', description: 'Two-letter storefront code (default "us").' },
-          },
-          required: [],
-          additionalProperties: false,
-        },
-      },
-      doing: (input) => {
-        const q = typeof input.query === 'string' ? input.query.trim().slice(0, 50) : typeof input.app_id === 'string' ? input.app_id : '';
-        return q ? `Reading low-star app reviews for "${q}"` : 'Reading low-star app reviews';
-      },
-      run: async (input, ctx) => {
-        const query = optText(input.query, 'query', 120) || undefined;
-        const appId = optText(input.app_id, 'app_id', 20) || undefined;
-        const country = optText(input.country, 'country', 5) || 'us';
-        if (!query && !appId) {
-          throw new HttpError(400, 'Provide either query or app_id.');
-        }
-        const res = await readLowStarAppReviews({ query, appId, country, maxStars: 3, limit: 12 });
-        if (!res.reviews.length) {
-          return ctx.markOutsideText(
-            'App Store reviews',
-            `No 1 to 3 star reviews found for ${res.appName || query || appId} (${res.country}).`,
-          );
-        }
-        const lines = [`App: ${res.appName} (ID ${res.appId}, storefront ${res.country})`];
-        for (const r of res.reviews) {
-          const text = `${r.title ? `${r.title} - ` : ''}${r.body}`;
-          ctx.proof.recordOpened(r.url, `${r.author}: ${text}`, 'source:appstore');
-          lines.push(
-            `- URL: ${r.url}\n  Author: ${r.author} | Rating: ${r.rating}/5${r.updatedAt ? ` | Date: ${r.updatedAt.slice(0, 10)}` : ''}\n  Review: ${text}`,
-          );
-        }
-        return ctx.markOutsideText('App Store reviews', lines.join('\n'));
+        return ctx.markOutsideText('public APIs', note + sections.join('\n\n'));
       },
     },
 
@@ -331,7 +390,7 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
       spec: {
         name: 'list_findings',
         description:
-          'List all earlier product research findings (including dropped ideas) and check if the owner queued an idea to research first.',
+          'List earlier product research findings (including dropped ideas) and check if the owner queued an idea to research first. Claiming an owner idea ties it to this run.',
         input_schema: {
           type: 'object',
           properties: {
@@ -342,7 +401,7 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
         },
       },
       doing: () => 'Reading earlier findings',
-      run: async (input) => {
+      run: async (input, ctx) => {
         const includeDropped = input.include_dropped !== false;
         const [findingsRes, ownerIdea] = await Promise.all([
           db.query<{
@@ -351,21 +410,22 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
             verdict: string | null;
             status: string;
             verdict_why: string | null;
+            needs_review: boolean;
             created_at: string;
           }>(
-            `SELECT id, title, verdict, status, verdict_why, created_at
+            `SELECT id, title, verdict, status, verdict_why, needs_review, created_at
              FROM research
              WHERE is_sample = false ${includeDropped ? '' : "AND status != 'dropped'"}
              ORDER BY id DESC
              LIMIT 60`,
           ),
-          getNextOwnerIdea(),
+          claimOwnerIdeaForRun(ctx.chatId),
         ]);
 
         const parts: string[] = [];
         if (ownerIdea) {
           parts.push(
-            `Queued owner idea to research FIRST (use once): "${ownerIdea.idea}" (source: ${ownerIdea.source}).`,
+            `Queued owner idea assigned to this run (research this FIRST): "${ownerIdea.idea}" (source: ${ownerIdea.source}). Saving your finding automatically marks this idea as researched.`,
           );
         } else {
           parts.push('No owner idea queued. Pick a fresh problem from public sources.');
@@ -375,11 +435,11 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
           parts.push('Earlier findings: none yet.');
         } else {
           parts.push(
-            'Earlier findings (never repeat these ideas):\n' +
+            'Earlier findings (call read_finding with an id to read the full report):\n' +
               findingsRes.rows
                 .map(
                   (f) =>
-                    `- [#${f.id}] ${f.title} | verdict=${f.verdict || 'pending'} | status=${f.status}${f.verdict_why ? ` | why: ${f.verdict_why}` : ''}`,
+                    `- [#${f.id}] ${f.title} | verdict=${f.verdict || 'pending'} | status=${f.status}${f.needs_review ? ' | needs_review=true' : ''}${f.verdict_why ? ` | why: ${f.verdict_why}` : ''}`,
                 )
                 .join('\n'),
           );
@@ -388,18 +448,86 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
       },
     },
 
+    read_finding: {
+      spec: {
+        name: 'read_finding',
+        description:
+          'Read the full saved report for one finding by ID, including all five report parts, proof links and quotes, verdict, owner decision status, and watchlist updates.',
+        input_schema: {
+          type: 'object',
+          properties: {
+            id: { type: 'integer', description: 'Finding ID to read.' },
+          },
+          required: ['id'],
+          additionalProperties: false,
+        },
+      },
+      doing: (input) => `Reading finding #${String(input.id || '')}`,
+      run: async (input) => {
+        const id = Number(input.id);
+        if (!Number.isSafeInteger(id) || id < 1) throw new HttpError(400, 'id must be a positive finding ID.');
+        const { rows } = await db.query<Record<string, unknown>>('SELECT * FROM research WHERE id = $1', [id]);
+        const row = rows[0];
+        if (!row) throw new HttpError(404, `Finding #${id} not found.`);
+
+        const proof = Array.isArray(row.proof)
+          ? (row.proof as Array<{ url?: string; who?: string; quote?: string; opened_at?: string; proves_payment?: boolean; note?: string }>)
+          : [];
+        const lines: string[] = [
+          `Finding #${String(row.id)}: ${String(row.title || '')}${row.is_sample ? ' [SAMPLE]' : ''}`,
+          `Verdict: ${String(row.verdict || 'pending')} | Owner status: ${String(row.status || 'new')} | Needs review: ${row.needs_review ? 'yes' : 'no'}`,
+          row.verdict_why ? `Verdict why: ${String(row.verdict_why)}` : '',
+          row.v1_days ? `V1 build time: ${String(row.v1_days)} days` : '',
+          row.monthly_cost !== null && row.monthly_cost !== undefined ? `Monthly running cost: $${Number(row.monthly_cost).toFixed(2)}/month` : '',
+          '',
+          '1. The problem',
+          row.who ? `Who: ${String(row.who)}` : '',
+          row.problem ? `Problem: ${String(row.problem)}` : '',
+          row.how_often ? `How often: ${String(row.how_often)}` : '',
+          row.cost_to_them ? `Cost to them: ${String(row.cost_to_them)}` : '',
+          row.example ? `Example: ${String(row.example)}` : '',
+          row.case_against ? `Case against: ${String(row.case_against)}` : '',
+          '',
+          '2. Proof (opened sources)',
+          ...(proof.length
+            ? proof.map(
+                (p) =>
+                  `- ${String(p.url || '')} | who: ${String(p.who || '')}${p.proves_payment ? ' [proves payment]' : ''}${p.opened_at ? ` | opened: ${String(p.opened_at)}` : ''}\n  quote: "${String(p.quote || '')}"${p.note ? `\n  note: ${String(p.note)}` : ''}`,
+              )
+            : ['- None saved.']),
+          '',
+          '3. Money and rivals',
+          row.pay_today ? `Pay today: ${String(row.pay_today)}` : '',
+          row.rivals ? `Rivals: ${String(row.rivals)}` : '',
+          row.pricing ? `Pricing: ${String(row.pricing)}` : '',
+          '',
+          '4. How to build it',
+          row.build_scope ? `Scope: ${String(row.build_scope)}` : '',
+          row.build_stack ? `Stack: ${String(row.build_stack)}` : '',
+          row.build_steps ? `Steps: ${String(row.build_steps)}` : '',
+          row.build_by_owner ? `Owner tasks: ${String(row.build_by_owner)}` : '',
+          '',
+          '5. How to launch it',
+          row.launch_where ? `Where: ${String(row.launch_where)}` : '',
+          row.launch_posts ? `Post ideas: ${String(row.launch_posts)}` : '',
+          row.watchlist_notes ? `\nWatchlist changes:\n${String(row.watchlist_notes)}` : '',
+          row.notes ? `\nNotes:\n${String(row.notes)}` : '',
+        ];
+        return lines.filter((l, idx, arr) => !(l === '' && arr[idx - 1] === '')).join('\n').trim();
+      },
+    },
+
     save_finding: {
       spec: {
         name: 'save_finding',
         description:
-          'Save a researched product finding with verdict "build" or "drop". Every proof link must have been opened in this run and every quote must appear in the opened page text. A "build" verdict enforces two different people on two different opened pages, paying signal, v1_days within owner limit, and monthly_cost within owner limit.',
+          'Save a researched product finding with verdict "build" or "drop". Every proof link must have been opened in this run, every quote AND author ("who") must appear in the opened page text, and a "build" verdict requires two different people on two different opened pages, at least one checked quote marked proves_payment: true showing current spend/time, all five report parts, and v1_days/monthly_cost within owner limits.',
         input_schema: {
           type: 'object',
           properties: {
             title: { type: 'string' },
             verdict: { type: 'string', enum: ['build', 'drop'] },
             verdict_why: { type: 'string', description: 'One concise line explaining why build or drop.' },
-            uses_owner_idea: { type: 'boolean', description: 'Set true if this finding researched the queued owner idea.' },
             who: { type: 'string' },
             problem: { type: 'string' },
             how_often: { type: 'string' },
@@ -413,7 +541,8 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
                 properties: {
                   url: { type: 'string' },
                   quote: { type: 'string' },
-                  who: { type: 'string' },
+                  who: { type: 'string', description: 'Exact public username or author shown on the opened page.' },
+                  proves_payment: { type: 'boolean', description: 'Set true on the proof item(s) whose quote shows people already pay in money or recurring hours.' },
                   note: { type: 'string' },
                 },
                 required: ['url', 'quote', 'who'],
@@ -446,7 +575,6 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
         if (!verdict) throw new HttpError(400, 'verdict must be "build" or "drop".');
         const verdictWhy = reqText(input.verdict_why, 'verdict_why', 600);
 
-        // Check existing findings for exact duplicates or very similar titles.
         const existing = await db.query<{ id: number; title: string; verdict: string | null }>(
           'SELECT id, title, verdict FROM research WHERE is_sample = false',
         );
@@ -470,7 +598,6 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
           }
         }
 
-        // Verify every supplied proof item against opened pages of THIS run.
         let verifiedProof: VerifiedProofItem[] = [];
         if (input.proof !== undefined) {
           if (!Array.isArray(input.proof)) throw new HttpError(400, 'proof must be an array.');
@@ -519,22 +646,21 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
             },
             limits,
           );
-          if (!who || !problem || !caseAgainst || !rivals || !pricing || !buildScope || !buildStack || !buildSteps || !launchWhere) {
-            throw new HttpError(
-              400,
-              'A "build" report requires all five parts: who, problem, case_against, pay_today, rivals, pricing, build_scope, build_stack, build_steps, and launch_where.',
-            );
-          }
+          requireFiveReportParts({
+            who,
+            problem,
+            case_against: caseAgainst,
+            pay_today: payToday,
+            rivals,
+            pricing,
+            build_scope: buildScope,
+            build_stack: buildStack,
+            build_steps: buildSteps,
+            launch_where: launchWhere,
+          });
         }
 
         const status = verdict === 'build' ? 'new' : 'dropped';
-        const nextOwnerIdea = await getNextOwnerIdea();
-        const usedOwnerIdea = Boolean(
-          nextOwnerIdea &&
-            (input.uses_owner_idea === true ||
-              titleSimilarity(title, nextOwnerIdea.idea) >= 0.35),
-        );
-
         const { rows } = await db.query<{ id: number }>(
           `INSERT INTO research (
              title, who, problem, how_often, cost_to_them, example, case_against,
@@ -542,7 +668,7 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
              build_scope, build_stack, build_steps, build_by_owner,
              launch_where, launch_posts, verdict, verdict_why, status, notes, owner_idea, is_sample
            ) VALUES (
-             $1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,false
+             $1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,false,false
            )
            RETURNING id`,
           [
@@ -569,13 +695,14 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
             verdictWhy,
             status,
             notes,
-            usedOwnerIdea,
           ],
         );
 
         const newId = rows[0].id;
-        if (usedOwnerIdea && nextOwnerIdea) {
-          await markOwnerIdeaUsed(nextOwnerIdea, newId);
+        // Automatically mark ONLY the owner idea claimed by this run (never consumes a second idea).
+        const consumed = await consumeClaimedOwnerIdea(ctx.chatId, newId);
+        if (consumed) {
+          await db.query('UPDATE research SET owner_idea = true WHERE id = $1', [newId]);
         }
 
         return `Saved finding #${newId} ("${title}") with verdict "${verdict}" and ${verifiedProof.length} verified proof link(s).${similarWarning}`;
@@ -586,15 +713,26 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
       spec: {
         name: 'update_finding',
         description:
-          'Update an existing finding after a watchlist check (price changes, new features, fresh bad reviews, or a new rival). Any new proof links must be opened in this run.',
+          'Save watchlist updates beside an existing finding. Never overrules an owner decision (build, later, no); marks the finding "Something changed, look again". Any change to verdict "build" must pass the same proof and five-part report checks as save_finding.',
         input_schema: {
           type: 'object',
           properties: {
             id: { type: 'integer', description: 'Existing finding ID to update.' },
             watchlist_note: { type: 'string', description: 'What changed since last time.' },
+            who: { type: 'string' },
+            problem: { type: 'string' },
+            pay_today: { type: 'string' },
             pricing: { type: 'string' },
             rivals: { type: 'string' },
             case_against: { type: 'string' },
+            v1_days: { type: 'integer' },
+            monthly_cost: { type: 'number' },
+            build_scope: { type: 'string' },
+            build_stack: { type: 'string' },
+            build_steps: { type: 'string' },
+            build_by_owner: { type: 'string' },
+            launch_where: { type: 'string' },
+            launch_posts: { type: 'string' },
             verdict: { type: 'string', enum: ['build', 'drop'] },
             verdict_why: { type: 'string' },
             new_proof: {
@@ -605,6 +743,7 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
                   url: { type: 'string' },
                   quote: { type: 'string' },
                   who: { type: 'string' },
+                  proves_payment: { type: 'boolean' },
                   note: { type: 'string' },
                 },
                 required: ['url', 'quote', 'who'],
@@ -624,12 +763,24 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
         const existingRes = await db.query<{
           id: number;
           title: string;
-          proof: VerifiedProofItem[];
-          watchlist_notes: string | null;
+          status: string;
+          who: string | null;
+          problem: string | null;
+          case_against: string | null;
           pay_today: string | null;
+          rivals: string | null;
+          pricing: string | null;
           v1_days: number | null;
           monthly_cost: number | null;
-        }>('SELECT id, title, proof, watchlist_notes, pay_today, v1_days, monthly_cost FROM research WHERE id = $1 AND is_sample = false', [id]);
+          build_scope: string | null;
+          build_stack: string | null;
+          build_steps: string | null;
+          build_by_owner: string | null;
+          launch_where: string | null;
+          launch_posts: string | null;
+          proof: VerifiedProofItem[];
+          watchlist_notes: string | null;
+        }>('SELECT * FROM research WHERE id = $1 AND is_sample = false', [id]);
         const row = existingRes.rows[0];
         if (!row) throw new HttpError(404, `Finding #${id} not found.`);
 
@@ -637,6 +788,33 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
         if (input.new_proof !== undefined) {
           if (!Array.isArray(input.new_proof)) throw new HttpError(400, 'new_proof must be an array.');
           addedProof = ctx.proof.verifyProofItems(input.new_proof as ProofInput[]);
+        }
+
+        const mergedWho = optText(input.who, 'who', 500) ?? row.who;
+        const mergedProblem = optText(input.problem, 'problem', 2500) ?? row.problem;
+        const mergedCaseAgainst = optText(input.case_against, 'case_against', 2000) ?? row.case_against;
+        const mergedPayToday = optText(input.pay_today, 'pay_today', 1200) ?? row.pay_today;
+        const mergedRivals = optText(input.rivals, 'rivals', 2000) ?? row.rivals;
+        const mergedPricing = optText(input.pricing, 'pricing', 600) ?? row.pricing;
+        const mergedBuildScope = optText(input.build_scope, 'build_scope', 2500) ?? row.build_scope;
+        const mergedBuildStack = optText(input.build_stack, 'build_stack', 2000) ?? row.build_stack;
+        const mergedBuildSteps = optText(input.build_steps, 'build_steps', 3500) ?? row.build_steps;
+        const mergedBuildByOwner = optText(input.build_by_owner, 'build_by_owner', 1500) ?? row.build_by_owner;
+        const mergedLaunchWhere = optText(input.launch_where, 'launch_where', 1200) ?? row.launch_where;
+        const mergedLaunchPosts = optText(input.launch_posts, 'launch_posts', 2000) ?? row.launch_posts;
+
+        const mergedV1Days =
+          input.v1_days !== undefined && input.v1_days !== null ? Number(input.v1_days) : row.v1_days;
+        const mergedMonthlyCost =
+          input.monthly_cost !== undefined && input.monthly_cost !== null
+            ? Number(input.monthly_cost)
+            : row.monthly_cost;
+
+        if (mergedV1Days !== null && (!Number.isInteger(mergedV1Days) || mergedV1Days < 1 || mergedV1Days > 365)) {
+          throw new HttpError(400, 'v1_days must be a whole number of days from 1 to 365.');
+        }
+        if (mergedMonthlyCost !== null && (!Number.isFinite(mergedMonthlyCost) || mergedMonthlyCost < 0 || mergedMonthlyCost > 100000)) {
+          throw new HttpError(400, 'monthly_cost must be a number of USD/month (0 or higher).');
         }
 
         const combinedProof = [...(Array.isArray(row.proof) ? row.proof : []), ...addedProof];
@@ -648,50 +826,90 @@ export function buildResearcherTools(): Record<string, ResearchToolHandler> {
           enforceBuildVerdictBar(
             combinedProof,
             {
-              pay_today: row.pay_today || '',
-              v1_days: row.v1_days ?? NaN,
-              monthly_cost: row.monthly_cost ?? NaN,
+              pay_today: mergedPayToday || '',
+              v1_days: mergedV1Days ?? NaN,
+              monthly_cost: mergedMonthlyCost ?? NaN,
             },
             limits,
           );
+          requireFiveReportParts({
+            who: mergedWho,
+            problem: mergedProblem,
+            case_against: mergedCaseAgainst,
+            pay_today: mergedPayToday,
+            rivals: mergedRivals,
+            pricing: mergedPricing,
+            build_scope: mergedBuildScope,
+            build_stack: mergedBuildStack,
+            build_steps: mergedBuildSteps,
+            launch_where: mergedLaunchWhere,
+          });
         }
 
         const stamp = new Date().toISOString().slice(0, 10);
         const mergedWatchNotes = [row.watchlist_notes, `[${stamp}] ${watchNote}`].filter(Boolean).join('\n');
 
-        const sets: string[] = ['watchlist_notes = $2', 'proof = $3::jsonb', 'updated_at = now()'];
-        const params: unknown[] = [id, mergedWatchNotes, JSON.stringify(combinedProof)];
+        // An employee NEVER overrules an owner's decision (build, later, no).
+        // Save new facts beside the finding and flag needs_review = true ("Something changed, look again").
+        // If an undecided 'dropped' finding is upgraded to 'build' (passing all checks), surface it in 'new'.
+        const ownerDecided = row.status === 'build' || row.status === 'later' || row.status === 'no';
+        const nextStatus = ownerDecided
+          ? row.status
+          : newVerdict === 'build' && row.status === 'dropped'
+            ? 'new'
+            : row.status;
 
-        const pricing = optText(input.pricing, 'pricing', 600);
-        if (pricing) {
-          params.push(pricing);
-          sets.push(`pricing = $${params.length}`);
-        }
-        const rivals = optText(input.rivals, 'rivals', 2000);
-        if (rivals) {
-          params.push(rivals);
-          sets.push(`rivals = $${params.length}`);
-        }
-        const caseAgainst = optText(input.case_against, 'case_against', 2000);
-        if (caseAgainst) {
-          params.push(caseAgainst);
-          sets.push(`case_against = $${params.length}`);
-        }
-        if (newVerdict) {
-          params.push(newVerdict);
-          sets.push(`verdict = $${params.length}`);
-          if (newVerdict === 'drop') {
-            sets.push("status = 'dropped'");
-          }
-        }
         const verdictWhy = optText(input.verdict_why, 'verdict_why', 600);
-        if (verdictWhy) {
-          params.push(verdictWhy);
-          sets.push(`verdict_why = $${params.length}`);
-        }
 
-        await db.query(`UPDATE research SET ${sets.join(', ')} WHERE id = $1`, params);
-        return `Updated finding #${id} ("${row.title}") with watchlist note${addedProof.length ? ` and ${addedProof.length} verified proof link(s)` : ''}.`;
+        await db.query(
+          `UPDATE research
+           SET watchlist_notes = $2,
+               proof = $3::jsonb,
+               who = $4,
+               problem = $5,
+               case_against = $6,
+               pay_today = $7,
+               rivals = $8,
+               pricing = $9,
+               v1_days = $10,
+               monthly_cost = $11,
+               build_scope = $12,
+               build_stack = $13,
+               build_steps = $14,
+               build_by_owner = $15,
+               launch_where = $16,
+               launch_posts = $17,
+               verdict = COALESCE($18, verdict),
+               verdict_why = COALESCE($19, verdict_why),
+               status = $20,
+               needs_review = true,
+               updated_at = now()
+           WHERE id = $1`,
+          [
+            id,
+            mergedWatchNotes,
+            JSON.stringify(combinedProof),
+            mergedWho,
+            mergedProblem,
+            mergedCaseAgainst,
+            mergedPayToday,
+            mergedRivals,
+            mergedPricing,
+            mergedV1Days,
+            mergedMonthlyCost,
+            mergedBuildScope,
+            mergedBuildStack,
+            mergedBuildSteps,
+            mergedBuildByOwner,
+            mergedLaunchWhere,
+            mergedLaunchPosts,
+            newVerdict,
+            verdictWhy,
+            nextStatus,
+          ],
+        );
+
+        return `Saved watchlist update on finding #${id} ("${row.title}") and flagged it for owner review ("Something changed, look again"). Owner status remains "${nextStatus}".`;
       },
     },
   };

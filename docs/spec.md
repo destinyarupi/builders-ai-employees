@@ -73,7 +73,7 @@ Finds problems people would pay to have solved, and brings proof and a build pla
 
 1. It reads its old findings, so it never brings the same idea twice.
 2. It takes your saved idea, or looks for a new problem.
-3. It names one type of person and one job they do, and reads how they complain in their own words: Hacker News, the n8n and OpenAI forums, questions from people who look for software, one to three star App Store reviews, and web search for Reddit and review sites.
+3. It names one type of person and one job they do, and reads how they complain in their own words using official public APIs (Hacker News via Algolia and Software Recommendations on Stack Exchange) plus web search and web fetch for Reddit, review sites, and app reviews.
 4. It checks who already pays, in money or in hours, and what the existing tools cost and miss.
 5. It argues against the idea: platform rules, a big company that could add it for free, people who complain but never switch.
 6. If the idea is weak, it saves it as a drop with one line why, and keeps looking in the same run.
@@ -108,21 +108,18 @@ On Monday it opens each saved product or subject and compares it with last time:
 
 #### What it needs from you first
 
-**Things:** no accounts. The forums and reviews below can be read without a key.
+**Things:** no accounts. The two official APIs below can be read without a key.
 
-#### Public sources fetched by the server (checked 2026-12-27)
+#### Public APIs fetched by the server (checked 2026-12-27)
 
-Every other website goes through Claude's `web_fetch`. Server fetches allow `https://` only, check the host on every redirect, enforce a timeout and size limit, and cache answers for 6 hours.
+Every other website (including Reddit, review sites, and app store pages) goes through Claude's `web_search` and `web_fetch` when a page opens. Server fetches allow `https://` only, check the host on every redirect, enforce a timeout and size limit, cache answers for 6 hours, and delete expired cache rows automatically on the clock.
 
-| Source | Host | Endpoint used | Terms / documentation |
+| Source | Host | Endpoint used | Terms and requirements |
 | --- | --- | --- | --- |
-| Hacker News | `hn.algolia.com` | `/api/v1/search_by_date` | [Algolia HN Search API](https://hn.algolia.com/api) (keyless, 10,000 req/hour per IP) |
-| n8n Community Forum | `community.n8n.io` | `/search.json` (Discourse) | [n8n Community Terms of Service](https://community.n8n.io/tos) |
-| OpenAI Developer Community | `community.openai.com` | `/search.json` (Discourse) | [OpenAI Terms of Use](https://openai.com/policies/terms-of-use) |
-| Software Recommendations | `api.stackexchange.com` | `/2.3/search/advanced?site=softwarerecs&filter=withbody` | [Stack Exchange API Terms of Use](https://stackexchange.com/legal/api-terms) (keyless, 300 req/day per IP, attribution preserved) |
-| Apple App Store 1 to 3 star reviews | `itunes.apple.com` | `/search` and `/<country>/rss/customerreviews/id=<id>/sortBy=mostRecent/json` | [Apple iTunes Search API docs](https://developer.apple.com/library/archive/documentation/iTunes/Conceptual/iTunesSearchAPI/index.html) and [Apple Media Services Terms](https://www.apple.com/legal/internet-services/itunes/) (text reviews and store links only; no artwork re-hosting) |
+| Hacker News | `hn.algolia.com` | `/api/v1/search_by_date` | [Algolia HN Search API](https://hn.algolia.com/api) (official keyless public API, 10,000 req/hour per IP) |
+| Software Recommendations | `api.stackexchange.com` | `/2.3/search/advanced?site=softwarerecs&filter=withbody` | [Stack Exchange API Terms of Use](https://stackexchange.com/legal/api-terms) (official keyless public API, 300 req/day per IP). Requires visible attribution to Stack Exchange / Software Recommendations, showing the author name and direct link under CC BY-SA, respecting API `backoff` headers and caching (>= 1 minute between identical queries), and never using the data to train or build AI models. |
 
-Reddit and review sites (such as G2 or Capterra) are not fetched directly by the server and are read through Claude's `web_search` and `web_fetch` tools instead.
+**Sources intentionally left out of server fetches:** the n8n community forum (its terms prohibit automated access and `robots.txt` blocks `/search`), the OpenAI developer forum (its terms prohibit programmatic data extraction and `robots.txt` blocks `/search`), and Apple's `itunes.apple.com` review RSS/search feeds (`robots.txt` blocks `/*/rss/*` and `/search*`, and the Search API docs do not cover reviews).
 
 **Questions, with a suggested answer to change:**
 

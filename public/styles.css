@@ -138,6 +138,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
 .day-chip input{width:auto;min-height:0;margin:0;padding:0}
 .brief-box{margin:0;padding:16px;border-radius:12px;border:1px solid var(--line);background:var(--panel);font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:60vh;overflow:auto}
 .drawer__actions{display:flex;flex-wrap:wrap;gap:8px;width:100%;justify-content:flex-end}
+.limits-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) auto;gap:12px;align-items:end}
+.limits-row__btn{display:flex;align-items:center}
 .chat-sidebar{padding:18px}
 .chat-threads{list-style:none;margin-top:8px}
 .chat-threads>li{border-top:1px solid var(--line)}
@@ -310,6 +312,7 @@ dialog::backdrop{background:rgba(23,32,60,.3)}
   .name-row{grid-template-columns:minmax(0,1fr);gap:4px}
   .update-box{flex-direction:column;align-items:stretch}
   .row--routine{flex-direction:column;align-items:stretch;gap:12px}
+  .limits-row{grid-template-columns:minmax(0,1fr)}
   input,select,textarea{font-size:16px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}

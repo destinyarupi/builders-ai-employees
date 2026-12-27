@@ -15,7 +15,9 @@ ALTER TABLE employee_routines
   ADD COLUMN IF NOT EXISTS last_error text,
   ADD COLUMN IF NOT EXISTS last_summary text,
   ADD COLUMN IF NOT EXISTS last_cost double precision CHECK (last_cost IS NULL OR last_cost >= 0),
-  ADD COLUMN IF NOT EXISTS last_chat_id bigint REFERENCES employee_chats (id) ON DELETE SET NULL;
+  ADD COLUMN IF NOT EXISTS last_chat_id bigint REFERENCES employee_chats (id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS schedule_armed_at timestamptz,
+  ADD COLUMN IF NOT EXISTS deferred_due_on date;
 
 ALTER TABLE employee_chats
   ADD COLUMN IF NOT EXISTS is_manual boolean NOT NULL DEFAULT false;
@@ -29,16 +31,18 @@ ALTER TABLE research
   ADD COLUMN IF NOT EXISTS v1_days integer CHECK (v1_days IS NULL OR (v1_days >= 1 AND v1_days <= 365)),
   ADD COLUMN IF NOT EXISTS monthly_cost double precision CHECK (monthly_cost IS NULL OR monthly_cost >= 0),
   ADD COLUMN IF NOT EXISTS owner_idea boolean NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS watchlist_notes text;
+  ADD COLUMN IF NOT EXISTS watchlist_notes text,
+  ADD COLUMN IF NOT EXISTS needs_review boolean NOT NULL DEFAULT false;
 
 CREATE TABLE research_ideas (
-  id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  idea       text NOT NULL,
-  status     text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'used')),
-  finding_id bigint REFERENCES research (id) ON DELETE SET NULL,
-  is_sample  boolean NOT NULL DEFAULT false,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  used_at    timestamptz
+  id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  idea               text NOT NULL,
+  status             text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'in_progress', 'used')),
+  claimed_by_chat_id bigint REFERENCES employee_chats (id) ON DELETE SET NULL,
+  finding_id         bigint REFERENCES research (id) ON DELETE SET NULL,
+  is_sample          boolean NOT NULL DEFAULT false,
+  created_at         timestamptz NOT NULL DEFAULT now(),
+  used_at            timestamptz
 );
 CREATE INDEX research_ideas_status_idx ON research_ideas (status, id ASC);
 ALTER TABLE research_ideas ENABLE ROW LEVEL SECURITY;

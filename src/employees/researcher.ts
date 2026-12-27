@@ -9,9 +9,9 @@ export const researcher: EmployeeDefinition = {
   whatOwnerDoes: 'Build it, later, or no',
   avatar: '/avatars/researcher.svg',
   recommendedFirst: true,
-  needsAccounts: 'No outside accounts needed. Reads public forums and app reviews directly.',
+  needsAccounts: 'No outside accounts needed. Reads official public APIs (Hacker News and Stack Exchange) and searches the web.',
   skills: ['problem-research'],
-  tools: ['search_forums', 'read_app_reviews', 'save_finding', 'list_findings', 'update_finding'],
+  tools: ['search_forums', 'save_finding', 'list_findings', 'read_finding', 'update_finding'],
   routines: [
     {
       key: 'watch',
@@ -82,7 +82,7 @@ export const researcher: EmployeeDefinition = {
       key: 'first_idea',
       label: 'Which idea of your own should it research first?',
       suggested: '',
-      skipNote: 'Skip to let it find a fresh problem from public forums and app reviews.',
+      skipNote: 'Skip to let it find a fresh problem from public APIs and web search.',
       multiline: true,
     },
     {

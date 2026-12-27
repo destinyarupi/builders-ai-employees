@@ -1,7 +1,8 @@
 // Minute-by-minute routine scheduler using built-in Intl only (zero extra dependencies).
 // Guarantees at most one scheduled run per local calendar day (even across restarts,
 // concurrent ticks, and DST spring-forward / fall-back transitions), with a 3-hour
-// catch-up window and zero-cost skips when there is nothing to do.
+// catch-up window that applies only when the routine was already armed before due time,
+// deferral when a manual run is active, and zero-cost skips when there is nothing to do.
 import fs from 'fs';
 import path from 'path';
 import * as claude from './claude';
@@ -33,6 +34,33 @@ interface LocalWallClock {
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
+}
+
+// Strips Markdown syntax and condenses a routine reply into 1 to 2 clean plain sentences.
+export function plainSummary(raw: string | null | undefined, maxLen = 240): string | null {
+  if (!raw) return null;
+  const cleaned = String(raw)
+    .replace(/\r\n/g, '\n')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/^\s*\d+\.\s+/gm, '')
+    .replace(/[*_`~]/g, '')
+    .replace(/\s*\n+\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+  // Take up to two sentences if the first two fit cleanly within maxLen.
+  const sentences = cleaned.match(/[^.!?]+[.!?]+/g);
+  if (sentences && sentences.length >= 1) {
+    const firstTwo = sentences.slice(0, 2).join(' ').trim();
+    if (firstTwo.length <= maxLen) return firstTwo;
+    const firstOne = sentences[0].trim();
+    if (firstOne.length <= maxLen) return firstOne;
+  }
+  if (cleaned.length <= maxLen) return cleaned;
+  return cleaned.slice(0, maxLen - 3).replace(/ \S*$/, '') + '...';
 }
 
 export function getLocalWallClock(utcDate: Date, timeZone: string): LocalWallClock {
@@ -108,7 +136,6 @@ export function scheduledUtcForLocalDate(dateStr: string, runTime: string, timeZ
 
   const atCand = getLocalWallClock(new Date(candMs), timeZone);
   if (atCand.dateStr === dateStr && atCand.hour === hh && atCand.minute === mm) {
-    // Check if an earlier occurrence exists (DST fall-back repeated hour).
     const earlierMs = candMs - 3600_000;
     const atEarlier = getLocalWallClock(new Date(earlierMs), timeZone);
     if (atEarlier.dateStr === dateStr && atEarlier.hour === hh && atEarlier.minute === mm) {
@@ -117,8 +144,6 @@ export function scheduledUtcForLocalDate(dateStr: string, runTime: string, timeZ
     return new Date(candMs);
   }
 
-  // Spring-forward gap: search minute-by-minute between (candMs - 2h) and (candMs + 2h)
-  // for the earliest minute where local wall clock >= target (dateStr, hh:mm).
   let lo = Math.floor((candMs - 2 * 3600_000) / 60_000);
   let hi = Math.ceil((candMs + 2 * 3600_000) / 60_000);
   while (lo < hi) {
@@ -178,8 +203,6 @@ function readRoutinePrompt(emp: EmployeeDefinition, spec: RoutineSpec): string {
   ].join('\n');
 }
 
-// Pre-flight zero-cost check: returns a plain skip reason if there is nothing to do,
-// or null when the routine should run Claude.
 export async function checkSkipReason(employeeId: string, routineKey: string): Promise<string | null> {
   if (employeeId === 'researcher' && routineKey === 'watch') {
     const count = await researcher.watchlistCount();
@@ -198,6 +221,7 @@ async function recordSkipped(employeeId: string, routineKey: string, reason: str
          last_error = NULL,
          last_summary = $3,
          last_cost = 0,
+         deferred_due_on = NULL,
          updated_at = now()
      WHERE employee = $1 AND routine_key = $2`,
     [employeeId, routineKey, reason],
@@ -213,7 +237,7 @@ export async function recordRoutineOutcome(outcome: {
   summary: string | null;
   error: string | null;
 }): Promise<void> {
-  const shortSummary = outcome.summary ? outcome.summary.replace(/\s+/g, ' ').trim().slice(0, 320) : null;
+  const shortSummary = plainSummary(outcome.summary, 240);
   if (outcome.status === 'done') {
     await db.query(
       `UPDATE employee_routines
@@ -223,6 +247,7 @@ export async function recordRoutineOutcome(outcome: {
            last_summary = $3,
            last_cost = $4,
            last_chat_id = $5,
+           deferred_due_on = NULL,
            avg_cost = CASE
              WHEN measured_runs = 0 OR avg_cost IS NULL THEN $4
              ELSE ((avg_cost * measured_runs) + $4) / (measured_runs + 1)
@@ -247,6 +272,7 @@ export async function recordRoutineOutcome(outcome: {
            last_summary = NULL,
            last_cost = $4,
            last_chat_id = $5,
+           deferred_due_on = NULL,
            updated_at = now()
        WHERE employee = $1 AND routine_key = $2`,
       [outcome.employee, outcome.routineKey, outcome.error || 'Routine failed.', outcome.cost, outcome.chatId],
@@ -261,36 +287,52 @@ interface RoutineDbRow {
   days: string[];
   run_time: string;
   last_run_on: string | null;
+  schedule_armed_at: string | null;
+  deferred_due_on: string | null;
 }
 
 function findDueLocalDate(row: RoutineDbRow, timeZone: string, now: Date): string | null {
   const daySet = new Set(row.days || []);
   if (!daySet.size) return null;
+  // Catch-up only applies when the routine was ALREADY armed with this schedule before due time.
+  const armedMs = row.schedule_armed_at ? Date.parse(row.schedule_armed_at) : NaN;
   const todayStr = getLocalWallClock(now, timeZone).dateStr;
-  // Check today first, then yesterday (covers a late-night schedule within the 3h catch-up window past midnight).
   for (const dateStr of [todayStr, prevDateStr(todayStr)]) {
     const sched = scheduledUtcForLocalDate(dateStr, row.run_time, timeZone);
     const schedLocal = getLocalWallClock(sched, timeZone);
     if (!daySet.has(schedLocal.dayCode)) continue;
     const deltaMs = now.getTime() - sched.getTime();
-    if (deltaMs >= 0 && deltaMs <= CATCHUP_WINDOW_MS) {
-      return dateStr;
-    }
+    if (deltaMs < 0 || deltaMs > CATCHUP_WINDOW_MS) continue;
+    // Never catch up a past slot that happened before the routine was enabled or edited.
+    if (Number.isFinite(armedMs) && armedMs > sched.getTime()) continue;
+    return dateStr;
   }
   return null;
 }
 
-export async function tick(now: Date = new Date()): Promise<{ started: string[]; skipped: string[] }> {
+export async function tick(
+  now: Date = new Date(),
+): Promise<{ started: string[]; skipped: string[]; deferred: string[]; missed: string[] }> {
   const started: string[] = [];
   const skipped: string[] = [];
-  if (!db.pool) return { started, skipped };
+  const deferred: string[] = [];
+  const missed: string[] = [];
+  if (!db.pool) return { started, skipped, deferred, missed };
+
+  // Purge expired source_cache rows so old 1.5 MB responses never accumulate.
+  await db.query('DELETE FROM source_cache WHERE expires_at <= $1', [now.toISOString()]);
 
   const snap = await settings.getSnapshot();
   const tz = snap.general.timezone;
   const startedMap = new Map(snap.employees.map((e) => [e.id, e.started]));
 
   const { rows } = await db.query<RoutineDbRow>(
-    'SELECT employee, routine_key, enabled, days, run_time, last_run_on::text AS last_run_on FROM employee_routines WHERE enabled = true',
+    `SELECT employee, routine_key, enabled, days, run_time,
+            last_run_on::text AS last_run_on,
+            schedule_armed_at::text AS schedule_armed_at,
+            deferred_due_on::text AS deferred_due_on
+     FROM employee_routines
+     WHERE enabled = true`,
   );
 
   for (const row of rows) {
@@ -300,60 +342,135 @@ export async function tick(now: Date = new Date()): Promise<{ started: string[];
     const spec = emp.routines.find((r) => r.key === row.routine_key);
     if (!spec || spec.comingLater) continue;
 
+    // Check if an earlier deferred scheduled run has now aged past the 3-hour catch-up window.
+    if (row.deferred_due_on && (!row.last_run_on || row.last_run_on < row.deferred_due_on)) {
+      const defSched = scheduledUtcForLocalDate(row.deferred_due_on, row.run_time, tz);
+      if (now.getTime() - defSched.getTime() > CATCHUP_WINDOW_MS) {
+        await db.query(
+          `UPDATE employee_routines
+           SET last_run_at = $3,
+               last_status = 'failed',
+               last_error = 'Scheduled run could not start within 3 hours because a manual run was still active.',
+               last_summary = NULL,
+               deferred_due_on = NULL,
+               updated_at = now()
+           WHERE employee = $1 AND routine_key = $2 AND deferred_due_on = $4::date`,
+          [emp.id, spec.key, now.toISOString(), row.deferred_due_on],
+        );
+        missed.push(`${emp.id}:${spec.key}`);
+        continue;
+      }
+    }
+
     const dueDate = findDueLocalDate(row, tz, now);
     if (!dueDate) continue;
     if (row.last_run_on && row.last_run_on >= dueDate) continue;
 
-    // Atomically claim today's scheduled run in Postgres so two ticks or a restart never run it twice.
-    const claim = await db.query<RoutineDbRow>(
-      `UPDATE employee_routines
-       SET last_run_on = $3::date, updated_at = now()
-       WHERE employee = $1
-         AND routine_key = $2
-         AND enabled = true
-         AND (last_run_on IS NULL OR last_run_on < $3::date)
-       RETURNING employee, routine_key`,
-      [emp.id, spec.key, dueDate],
-    );
-    if (!claim.rows.length) continue;
-
+    // Pre-check zero-cost skip before touching Claude or claiming a job.
     const skipReason = await checkSkipReason(emp.id, spec.key);
     if (skipReason) {
-      await recordSkipped(emp.id, spec.key, skipReason);
-      skipped.push(`${emp.id}:${spec.key}`);
+      const claimSkip = await db.query(
+        `UPDATE employee_routines
+         SET last_run_on = $3::date,
+             last_run_at = $4,
+             last_status = 'skipped',
+             last_error = NULL,
+             last_summary = $5,
+             last_cost = 0,
+             deferred_due_on = NULL,
+             updated_at = now()
+         WHERE employee = $1
+           AND routine_key = $2
+           AND enabled = true
+           AND (last_run_on IS NULL OR last_run_on < $3::date)
+         RETURNING employee`,
+        [emp.id, spec.key, dueDate, now.toISOString(), skipReason],
+      );
+      if (claimSkip.rows.length) skipped.push(`${emp.id}:${spec.key}`);
       continue;
     }
 
     if (!claude.isConfigured()) {
-      await recordRoutineOutcome({
-        employee: emp.id,
-        routineKey: spec.key,
-        chatId: null,
-        status: 'failed',
-        cost: 0,
-        summary: null,
-        error: 'Claude API key is not set. Add ANTHROPIC_API_KEY=... to .env and restart the server.',
-      });
+      const claimNoKey = await db.query(
+        `UPDATE employee_routines
+         SET last_run_on = $3::date,
+             last_run_at = $4,
+             last_status = 'failed',
+             last_error = 'Claude API key is not set. Add ANTHROPIC_API_KEY=... to .env and restart the server.',
+             last_summary = NULL,
+             deferred_due_on = NULL,
+             updated_at = now()
+         WHERE employee = $1
+           AND routine_key = $2
+           AND enabled = true
+           AND (last_run_on IS NULL OR last_run_on < $3::date)
+         RETURNING employee`,
+        [emp.id, spec.key, dueDate, now.toISOString()],
+      );
+      if (claimNoKey.rows.length) missed.push(`${emp.id}:${spec.key}`);
       continue;
     }
 
+    // Atomically lock the routine row, check if a manual run is active, and either defer or claim+enqueue in one transaction.
     const prompt = readRoutinePrompt(emp, spec);
-    try {
-      await engine.enqueueJob(emp.id, {
-        routineKey: spec.key,
-        prompt,
-        threadTitle: `${spec.name} (${dueDate})`,
-        isManual: false,
-      });
+    const outcome = await db.transaction(async (client): Promise<'started' | 'deferred' | 'noop'> => {
+      const lockRes = await client.query<RoutineDbRow>(
+        `SELECT employee, routine_key, enabled, last_run_on::text AS last_run_on
+         FROM employee_routines
+         WHERE employee = $1 AND routine_key = $2
+         FOR UPDATE`,
+        [emp.id, spec.key],
+      );
+      const locked = lockRes.rows[0];
+      if (!locked || !locked.enabled) return 'noop';
+      if (locked.last_run_on && locked.last_run_on >= dueDate) return 'noop';
+
+      const activeRes = await client.query<{ id: number }>(
+        `SELECT id FROM employee_chats
+         WHERE employee = $1 AND routine_key = $2 AND is_sample = false AND status IN ('queued', 'working')
+         LIMIT 1`,
+        [emp.id, spec.key],
+      );
+      if (activeRes.rows.length > 0) {
+        // Defer without claiming last_run_on so the scheduled run starts once the manual run finishes inside 3h.
+        await client.query(
+          `UPDATE employee_routines
+           SET deferred_due_on = $3::date,
+               last_summary = 'Scheduled run is waiting for the active manual run to finish.',
+               updated_at = now()
+           WHERE employee = $1 AND routine_key = $2`,
+          [emp.id, spec.key, dueDate],
+        );
+        return 'deferred';
+      }
+
+      await client.query(
+        `UPDATE employee_routines
+         SET last_run_on = $3::date, deferred_due_on = NULL, updated_at = now()
+         WHERE employee = $1 AND routine_key = $2`,
+        [emp.id, spec.key, dueDate],
+      );
+      const threadRes = await client.query<{ id: number }>(
+        "INSERT INTO employee_threads (employee, title, kind, is_sample) VALUES ($1, $2, 'routine', false) RETURNING id",
+        [emp.id, `${spec.name} (${dueDate})`],
+      );
+      await client.query(
+        `INSERT INTO employee_chats (thread_id, employee, routine_key, question, status, is_manual, is_sample)
+         VALUES ($1, $2, $3, $4, 'queued', false, false)`,
+        [threadRes.rows[0].id, emp.id, spec.key, prompt],
+      );
+      return 'started';
+    });
+
+    if (outcome === 'started') {
+      await engine.drain(emp.id);
       started.push(`${emp.id}:${spec.key}`);
-    } catch (err) {
-      // If the same routine is already running (e.g. a manual Run now), leave it alone cleanly.
-      const msg = redactSecrets(errorMessage(err));
-      console.error('clock enqueue skipped/failed:', emp.id, spec.key, msg);
+    } else if (outcome === 'deferred') {
+      deferred.push(`${emp.id}:${spec.key}`);
     }
   }
 
-  return { started, skipped };
+  return { started, skipped, deferred, missed };
 }
 
 export async function runNow(
@@ -368,7 +485,6 @@ export async function runNow(
 
   await settings.ensureRoutines(emp.id);
 
-  // Skip cleanly with zero Claude calls when there is nothing to do.
   const skipReason = await checkSkipReason(emp.id, spec.key);
   if (skipReason) {
     await recordSkipped(emp.id, spec.key, skipReason);
@@ -382,8 +498,6 @@ export async function runNow(
     );
   }
 
-  // Run now does NOT update last_run_on, so the scheduled run of that day still happens.
-  // Concurrent Run now clicks are refused by the partial unique index employee_chats_one_routine_active.
   const prompt = readRoutinePrompt(emp, spec);
   const chat = await engine.enqueueJob(emp.id, {
     routineKey: spec.key,
@@ -398,6 +512,7 @@ export async function updateRoutine(
   employeeId: string,
   routineKey: string,
   body: Record<string, unknown>,
+  nowForTest?: Date,
 ): Promise<Record<string, unknown>> {
   const emp = getEmployee(employeeId);
   if (!emp) throw new HttpError(404, 'Employee not found.');
@@ -408,9 +523,16 @@ export async function updateRoutine(
   await settings.ensureRoutines(emp.id);
   const snap = await settings.getSnapshot();
   const profile = snap.employees.find((e) => e.id === emp.id);
+  const currentRes = await db.query<{ enabled: boolean }>(
+    'SELECT enabled FROM employee_routines WHERE employee = $1 AND routine_key = $2',
+    [emp.id, spec.key],
+  );
+  const wasEnabled = Boolean(currentRes.rows[0]?.enabled);
 
   const sets: string[] = ['updated_at = now()'];
   const params: unknown[] = [emp.id, spec.key];
+  let scheduleChanged = false;
+  let nextEnabled = wasEnabled;
 
   if (body.enabled !== undefined) {
     if (typeof body.enabled !== 'boolean') {
@@ -427,6 +549,7 @@ export async function updateRoutine(
         );
       }
     }
+    nextEnabled = body.enabled;
     params.push(body.enabled);
     sets.push(`enabled = $${params.length}`);
   }
@@ -445,6 +568,7 @@ export async function updateRoutine(
         }),
       ),
     );
+    scheduleChanged = true;
     params.push(cleanDays);
     sets.push(`days = $${params.length}`);
   }
@@ -453,8 +577,19 @@ export async function updateRoutine(
     if (typeof body.run_time !== 'string' || !/^([01]\d|2[0-3]):([0-5]\d)$/.test(body.run_time.trim())) {
       throw new HttpError(400, 'run_time must be in 24-hour HH:MM format (for example 08:00).');
     }
+    scheduleChanged = true;
     params.push(body.run_time.trim());
     sets.push(`run_time = $${params.length}`);
+  }
+
+  // Record when this exact enabled schedule was armed so enabling or changing time
+  // within 3 hours after today's scheduled slot never triggers an immediate catch-up run.
+  const armedIso = (nowForTest || new Date()).toISOString();
+  if (!nextEnabled) {
+    sets.push('schedule_armed_at = NULL', 'deferred_due_on = NULL');
+  } else if (!wasEnabled || scheduleChanged) {
+    params.push(armedIso);
+    sets.push(`schedule_armed_at = $${params.length}::timestamptz`, 'deferred_due_on = NULL');
   }
 
   const { rows } = await db.query(

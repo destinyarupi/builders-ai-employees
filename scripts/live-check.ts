@@ -12,6 +12,7 @@ import * as engine from '../src/engine';
 import { errorMessage } from '../src/http';
 import { normalizeQuoteText } from '../src/proof';
 import * as settings from '../src/settings';
+import { stripHtml } from '../src/sources';
 import type { UsageMap } from '../src/spend';
 
 interface ChatSummaryRow {
@@ -117,7 +118,7 @@ async function verifyProofUrlLive(url: string, quote: string): Promise<{ status:
     });
     clearTimeout(timer);
     const body = (await res.text()).slice(0, 1_500_000);
-    const plain = body.replace(/<[^>]+>/g, ' ');
+    const plain = stripHtml(body);
     const found = normalizeQuoteText(plain).includes(normalizeQuoteText(quote));
     return { status: `HTTP ${res.status}`, quoteFound: found };
   } catch (err) {

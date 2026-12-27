@@ -10,5 +10,4 @@ export {
 export type { RawFetchResult, SourceFetcher, SourceFetchResponse } from './fetch';
 export { ALL_FORUM_SOURCES, searchForums } from './forums';
 export type { ForumSourceKey, ForumSourceOutcome, SourcePost } from './forums';
-export { findAppStoreApps, readLowStarAppReviews } from './appstore';
-export type { AppReviewItem, AppReviewsResult } from './appstore';
+export { decodeHtmlEntities, stripHtml } from './text';

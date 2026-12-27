@@ -93,6 +93,7 @@ export async function loadSampleData(): Promise<{ added: number }> {
             url: 'https://reviews.example.com/app/wholesale-helper',
             who: 'sample_cafe_owner',
             opened_at: isoOffset(-1, 8),
+            proves_payment: true,
             quote: 'Sample review 2: paying $89/month and it still misses PDF attachments.',
             note: 'Confirms willingness to pay and incumbent gap.',
           },

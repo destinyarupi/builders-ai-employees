@@ -7,6 +7,7 @@ import * as engine from './engine';
 import { getEmployee, listEmployees } from './employees';
 import type { DayCode, EmployeeDefinition } from './employees';
 import { HttpError } from './http';
+import { parseOwnerResearchLimits } from './proof';
 import * as researcher from './researcher';
 import * as settings from './settings';
 
@@ -114,6 +115,7 @@ function formatDays(days: string[]): string {
 
 function expectedCostLabel(avg: number | null, measured: number): string {
   if (measured > 0 && avg !== null && Number.isFinite(avg)) {
+    if (avg > 0 && avg < 0.01) return 'under $0.01';
     return `about $${avg.toFixed(2)}`;
   }
   return 'not measured yet';
@@ -417,6 +419,19 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
     monthly_limit: snap.general.monthly_limit,
     setup_questions: emp.setupQuestions,
     setup_answers: profile?.answers || {},
+    ...(emp.workTable === 'research'
+      ? (() => {
+          const parsed = parseOwnerResearchLimits(profile?.answers || {});
+          return {
+            research_limits: {
+              max_v1_days: parsed.maxV1Days,
+              max_monthly_cost: parsed.maxMonthlyCost,
+              used_default_time: parsed.usedDefaultTime,
+              used_default_cost: parsed.usedDefaultCost,
+            },
+          };
+        })()
+      : {}),
     note_limits: emp.noteLimits,
     threads: threads.rows,
     chats: chats.rows.map((c) => ({

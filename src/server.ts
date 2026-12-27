@@ -337,6 +337,7 @@ export async function start(): Promise<Server> {
   if (db.pool) {
     await db.migrate();
     await settings.ensureRoutines();
+    engine.setRoutineFinishHook((outcome) => clock.recordRoutineOutcome(outcome));
     await engine.recoverOnStartup();
   } else {
     throw new Error('DATABASE_URL is not set: refusing to start without a database.');

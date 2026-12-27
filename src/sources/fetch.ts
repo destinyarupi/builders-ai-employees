@@ -7,10 +7,7 @@ import { HttpError } from '../http';
 
 export const ALLOWED_SOURCE_HOSTS: ReadonlySet<string> = new Set([
   'hn.algolia.com',
-  'community.n8n.io',
-  'community.openai.com',
   'api.stackexchange.com',
-  'itunes.apple.com',
 ]);
 
 export const SOURCE_TIMEOUT_MS = 10_000;

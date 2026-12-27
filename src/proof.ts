@@ -171,6 +171,12 @@ export class ProofTracker {
     return norm ? (this.opened.get(norm) || null) : null;
   }
 
+  // The opened page that holds these exact words, or null. Search results never count.
+  openedPageWith(test: (page: OpenedPage) => boolean): OpenedPage | null {
+    for (const page of this.opened.values()) if (test(page)) return page;
+    return null;
+  }
+
   openedCount(): number {
     return this.opened.size;
   }

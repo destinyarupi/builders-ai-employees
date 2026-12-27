@@ -7,9 +7,11 @@ import * as claude from './claude';
 import type { ClaudeMessage, CustomToolSpec, EffortLevel } from './claude';
 import config, { redactSecrets } from './config';
 import * as db from './db';
+import * as drafts from './drafts';
 import { getEmployee, listEmployees } from './employees';
 import type { EmployeeDefinition } from './employees';
 import { HttpError, errorMessage, isHttpError } from './http';
+import { buildOutreachTools } from './outreach';
 import { ProofTracker } from './proof';
 import { buildResearcherTools, releaseClaimedOwnerIdea } from './researcher';
 import * as settings from './settings';
@@ -57,6 +59,7 @@ interface StepEntry {
 
 interface TurnState {
   chatId: number;
+  draftId: number | null;
   employee: EmployeeDefinition;
   model: string;
   effort: EffortLevel;
@@ -543,7 +546,7 @@ function buildToolsFor(emp: EmployeeDefinition, mayAskColleague: boolean): Recor
   }
 
   // Register role-specific tools declared on the employee definition.
-  const roleRegistry = buildResearcherTools();
+  const roleRegistry = { ...buildResearcherTools(), ...buildOutreachTools() };
   for (const toolName of emp.tools) {
     const handler = roleRegistry[toolName];
     if (!handler) continue;
@@ -552,7 +555,10 @@ function buildToolsFor(emp: EmployeeDefinition, mayAskColleague: boolean): Recor
       doing: handler.doing,
       run: (input, turn) =>
         handler.run(input, {
+          employeeId: emp.id,
           chatId: turn.chatId,
+          draftId: turn.draftId,
+          deep: turn.model === config.brand.models.deep,
           proof: turn.proof,
           markOutsideText,
         }),
@@ -630,6 +636,7 @@ export async function runToolLoop(
   messages: ClaudeMessage[],
   options: {
     chatId?: number;
+    draftId?: number | null;
     mayAskColleague: boolean;
     say: TurnState['say'];
     bill: TurnState['bill'];
@@ -640,6 +647,7 @@ export async function runToolLoop(
   const system = standingInstructions(emp);
   const turn: TurnState = {
     chatId: options.chatId ?? 0,
+    draftId: options.draftId ?? null,
     employee: emp,
     model: config.brand.models.everyday,
     effort: 'medium',
@@ -816,6 +824,7 @@ async function executeRun(row: ChatRow): Promise<void> {
 
     const answer = await runToolLoop(emp, messages, {
       chatId: row.id,
+      draftId: row.draft_id,
       mayAskColleague: true,
       say,
       bill,
@@ -830,6 +839,9 @@ async function executeRun(row: ChatRow): Promise<void> {
     // If the run claimed an owner idea in list_findings but never saved a finding, put it back in the queue.
     if (row.employee === 'researcher') {
       await releaseClaimedOwnerIdea(row.id);
+    }
+    if (row.draft_id) {
+      await drafts.rewriteEnded(row.draft_id, 'The rewrite ended without a new version. This is still the old one.');
     }
     if (row.thread_id) {
       await db.query('UPDATE employee_threads SET updated_at = now() WHERE id = $1', [row.thread_id]);
@@ -860,6 +872,9 @@ async function executeRun(row: ChatRow): Promise<void> {
     );
     if (row.employee === 'researcher') {
       await releaseClaimedOwnerIdea(row.id);
+    }
+    if (row.draft_id) {
+      await drafts.rewriteEnded(row.draft_id, `The rewrite failed: ${safeMsg} This is still the old version.`);
     }
     if (row.routine_key && routineFinishHook) {
       await routineFinishHook({
@@ -922,6 +937,12 @@ function makeThreadTitle(message: string): string {
   const clean = message.replace(/\s+/g, ' ').trim();
   if (clean.length <= 60) return clean;
   return clean.slice(0, 60).replace(/ \S*$/, '') + '...';
+}
+
+export function requireClaude(): void {
+  if (!claude.isConfigured()) {
+    throw new HttpError(503, 'Claude API key is not set. Add ANTHROPIC_API_KEY=... to .env and restart the server.');
+  }
 }
 
 export async function sendChat(
@@ -1054,6 +1075,7 @@ export async function retryChat(employeeId: string, chatId: string): Promise<Rec
     if (prev.retried_by_id !== null) {
       throw new HttpError(409, 'This failed run was already retried.');
     }
+    if (prev.draft_id) await drafts.reopenRewrite(prev.draft_id, client);
 
     // If the failed run lived in a sample thread, promote it so sample:clear keeps the retry.
     if (prev.thread_id) {
@@ -1095,11 +1117,14 @@ export async function retryChat(employeeId: string, chatId: string): Promise<Rec
 // affected routines record the failure so alerts appear on the page and team card,
 // any claimed owner idea returns to the queue, and queued runs resume.
 export async function recoverOnStartup(): Promise<{ failedCount: number; resumedEmployees: string[] }> {
+  // A message that was on its way when the server stopped may have left. Only the owner can tell.
+  await drafts.settleStuck(true);
   const restartError = 'The server restarted while this run was in progress. Press Try again to run it again.';
   const failed = await db.query<{
     id: number;
     employee: string;
     routine_key: string | null;
+    draft_id: number | null;
     cost: number;
   }>(
     `UPDATE employee_chats
@@ -1107,13 +1132,16 @@ export async function recoverOnStartup(): Promise<{ failedCount: number; resumed
          error = $1,
          finished_at = now()
      WHERE status = 'working' AND is_sample = false
-     RETURNING id, employee, routine_key, cost`,
+     RETURNING id, employee, routine_key, draft_id, cost`,
     [restartError],
   );
 
   for (const row of failed.rows) {
     if (row.employee === 'researcher') {
       await releaseClaimedOwnerIdea(row.id);
+    }
+    if (row.draft_id) {
+      await drafts.rewriteEnded(row.draft_id, 'The server restarted during the rewrite. This is still the old version.');
     }
     if (row.routine_key) {
       if (routineFinishHook) {

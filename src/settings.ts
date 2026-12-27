@@ -6,6 +6,7 @@ import config from './config';
 import * as db from './db';
 import { getEmployee, listEmployees } from './employees';
 import type { SetupQuestion } from './employees';
+import * as gateway from './gateway';
 import { HttpError } from './http';
 
 const DATA_URL = /^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/]+={0,2})$/;
@@ -84,6 +85,7 @@ export interface SettingsSnapshot {
   employees: EmployeeProfileSettings[];
   claude_configured: boolean;
   gateway_configured: boolean;
+  gateway_problem: string | null;
   models: { everyday: string; deep: string };
 }
 
@@ -183,7 +185,8 @@ export async function getSnapshot(): Promise<SettingsSnapshot> {
     general,
     employees,
     claude_configured: Boolean(config.anthropicApiKey),
-    gateway_configured: Boolean(config.gatewayUrl && config.gatewayKey.length >= config.minSecretLength),
+    gateway_configured: gateway.isConfigured(),
+    gateway_problem: gateway.setupProblem(),
     models: config.brand.models,
   };
 }

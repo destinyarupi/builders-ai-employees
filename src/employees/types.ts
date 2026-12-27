@@ -37,6 +37,8 @@ export interface EmployeeDefinition {
   tools: string[];
   routines: RoutineSpec[];
   setupQuestions: SetupQuestion[];
+  // Shown above the questions, for things the owner is responsible for.
+  setupNote?: { text: string; links: Array<{ label: string; url: string }> };
   noteLimits: Record<string, NoteLimit>;
   workTable?: 'research' | 'outreach' | 'jobs' | 'posts';
   supportsOwnerUpdates?: boolean;

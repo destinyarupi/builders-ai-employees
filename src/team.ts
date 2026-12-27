@@ -3,11 +3,14 @@
 // question answers, and Social Media Manager "What I did" updates.
 import * as clock from './clock';
 import * as db from './db';
+import * as drafts from './drafts';
+import type { DraftRow } from './drafts';
 import * as engine from './engine';
 import { getEmployee, listEmployees } from './employees';
 import type { DayCode, EmployeeDefinition } from './employees';
 import { HttpError } from './http';
 import { parseOwnerResearchLimits } from './proof';
+import * as outreach from './outreach';
 import * as researcher from './researcher';
 import * as settings from './settings';
 
@@ -224,6 +227,7 @@ export async function getOverview(): Promise<TeamOverview> {
     monthCosts,
     routineRows,
     sampleCounts,
+    holdCount,
   ] = await Promise.all([
     db.query<{ employee: string; n: number }>(
       "SELECT employee, count(*)::int AS n FROM employee_drafts WHERE status IN ('waiting', 'unsure') GROUP BY employee",
@@ -258,6 +262,8 @@ export async function getOverview(): Promise<TeamOverview> {
          (SELECT count(*) FROM posts WHERE is_sample = true)
        )::int AS n`,
     ),
+    // An unclear answer waits for the owner's decision.
+    db.query<{ n: number }>('SELECT count(*)::int AS n FROM outreach WHERE hold IS NOT NULL'),
   ]);
 
   const draftMap = new Map(draftCounts.rows.map((r) => [r.employee, r.n]));
@@ -285,6 +291,7 @@ export async function getOverview(): Promise<TeamOverview> {
     let waiting = (draftMap.get(emp.id) || 0) + (questionMap.get(emp.id) || 0);
     if (emp.workTable === 'research') waiting += newResearch;
     if (emp.workTable === 'posts') waiting += wantedShots;
+    if (emp.workTable === 'outreach') waiting += holdCount.rows[0]?.n || 0;
     const cost = Math.round((costMap.get(emp.id) || 0) * 10000) / 10000;
     waitingTotal += waiting;
     monthSpend += cost;
@@ -338,7 +345,7 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
   const profile = snap.employees.find((p) => p.id === emp.id);
   const tz = snap.general.timezone;
 
-  const [threads, chats, drafts, questions, routines, notes, logs, monthCostRow, activeRoutines] = await Promise.all([
+  const [threads, chats, draftRows, questions, routines, notes, logs, monthCostRow, activeRoutines] = await Promise.all([
     db.query(
       `SELECT t.*,
               latest.status AS latest_status,
@@ -362,7 +369,10 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
       [emp.id],
     ),
     db.query('SELECT * FROM employee_chats WHERE employee = $1 ORDER BY asked_at DESC LIMIT 50', [emp.id]),
-    db.query('SELECT * FROM employee_drafts WHERE employee = $1 ORDER BY updated_at DESC LIMIT 40', [emp.id]),
+    db.query<DraftRow>(
+      "SELECT * FROM employee_drafts WHERE employee = $1 ORDER BY (status IN ('waiting', 'unsure', 'sending', 'returned')) DESC, updated_at DESC LIMIT 60",
+      [emp.id],
+    ),
     db.query('SELECT * FROM employee_questions WHERE employee = $1 ORDER BY status ASC, asked_at DESC LIMIT 30', [emp.id]),
     db.query<RoutineRow>('SELECT * FROM employee_routines WHERE employee = $1', [emp.id]),
     db.query('SELECT * FROM employee_notes WHERE employee = $1 ORDER BY kind ASC, id DESC', [emp.id]),
@@ -381,16 +391,21 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
     ),
   ]);
 
+  const draftViews: unknown[] = [];
+  for (const row of draftRows.rows) draftViews.push(await drafts.forPage(row));
+
   const activeRoutineKeys = new Set(activeRoutines.rows.map((r) => r.routine_key));
 
   let workItems: unknown[] = [];
   let extraItems: unknown[] = [];
+  let outreachPage: Record<string, unknown> | null = null;
   if (emp.workTable === 'research') {
     const resRows = (await db.query<Record<string, unknown>>('SELECT * FROM research ORDER BY updated_at DESC LIMIT 40')).rows;
     workItems = resRows.map((r) => ({ ...r, build_brief: researcher.formatBuildBrief(r) }));
     extraItems = await researcher.listOwnerIdeas();
   } else if (emp.workTable === 'outreach') {
-    workItems = (await db.query('SELECT * FROM outreach ORDER BY updated_at DESC LIMIT 40')).rows;
+    outreachPage = await outreach.pageData();
+    workItems = outreachPage.companies as unknown[];
     extraItems = (await db.query("SELECT * FROM passed_on WHERE employee = $1 ORDER BY created_at DESC LIMIT 40", [emp.id])).rows;
   } else if (emp.workTable === 'jobs') {
     workItems = (await db.query('SELECT * FROM jobs ORDER BY updated_at DESC LIMIT 40')).rows;
@@ -418,6 +433,8 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
     month_cost: Math.round((Number(monthCostRow.rows[0]?.cost) || 0) * 10000) / 10000,
     monthly_limit: snap.general.monthly_limit,
     setup_questions: emp.setupQuestions,
+    setup_note: emp.setupNote || null,
+    gateway_problem: snap.gateway_problem,
     setup_answers: profile?.answers || {},
     ...(emp.workTable === 'research'
       ? (() => {
@@ -438,13 +455,14 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
       ...c,
       live_status: engine.currentStatus(Number(c.id)),
     })),
-    drafts: drafts.rows,
+    drafts: draftViews,
     questions: questions.rows,
     routines: buildRoutineViews(emp, routines.rows, tz, activeRoutineKeys),
     notes: notes.rows,
     activity: logs.rows,
     work_items: workItems,
     extra_items: extraItems,
+    ...(outreachPage ? { outreach: { ...outreachPage, companies: undefined } } : {}),
   };
 }
 

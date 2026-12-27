@@ -9,8 +9,10 @@ import * as brand from './brand';
 import * as clock from './clock';
 import config, { redactSecrets, validateConfig } from './config';
 import * as db from './db';
+import * as drafts from './drafts';
 import * as engine from './engine';
 import { HttpError, errorMessage, isHttpError, readObject, sendJson } from './http';
+import * as outreach from './outreach';
 import * as researcher from './researcher';
 import * as settings from './settings';
 import * as team from './team';
@@ -266,6 +268,31 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     if (id && /^\d{1,15}$/.test(id) && sub === 'decide' && !subId && req.method === 'POST') {
       sendJson(res, 200, await researcher.decideFinding(id, await readObject(req)));
       return;
+    }
+  }
+  if (name === 'drafts' && id && /^\d{1,15}$/.test(id) && subId === undefined) {
+    if (!sub && req.method === 'GET') return sendJson(res, 200, await drafts.getForPage(id));
+    if (!sub && req.method === 'PATCH') return sendJson(res, 200, await drafts.edit(id, await readObject(req)));
+    if (req.method === 'POST') {
+      if (sub === 'approve') return sendJson(res, 200, await drafts.approve(id, await readObject(req)));
+      if (sub === 'sent-by-hand') return sendJson(res, 200, await drafts.sentByHand(id, await readObject(req)));
+      if (sub === 'arrived') return sendJson(res, 200, await drafts.settleUnsure(id, await readObject(req)));
+      if (sub === 'drop') return sendJson(res, 200, await drafts.drop(id));
+      if (sub === 'send-back') {
+        engine.requireClaude();
+        return sendJson(res, 201, await drafts.sendBack(id, await readObject(req), engine.enqueueJob));
+      }
+    }
+  }
+  if (name === 'outreach' && extra === undefined && req.method === 'POST') {
+    if (id === 'companies' && !sub) return sendJson(res, 201, await outreach.addCompany(await readObject(req)));
+    if (id === 'check-mail' && !sub) return sendJson(res, 200, { ...(await outreach.syncMailbox()) });
+    if (id === 'companies' && sub && /^\d{1,15}$/.test(sub)) {
+      if (!subId) return sendJson(res, 200, await outreach.companyAction(sub, await readObject(req)));
+      if (subId === 'write') {
+        const message = await outreach.writeToMessage(sub);
+        return sendJson(res, 201, await engine.sendChat(outreach.outreachEmployeeId(), { message }));
+      }
     }
   }
   if (name === 'employees') {

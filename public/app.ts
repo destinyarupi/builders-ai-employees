@@ -76,6 +76,7 @@
     employees: EmployeeProfileSettings[];
     claude_configured: boolean;
     gateway_configured: boolean;
+    gateway_problem: string | null;
     models: { everyday: string; deep: string };
   }
 
@@ -109,6 +110,46 @@
     running: boolean;
   }
 
+  interface DraftView {
+    id: number;
+    kind: string;
+    step: 'first' | 'followup' | 'reply' | null;
+    target_id: number | null;
+    recipient: string | null;
+    account: string | null;
+    subject: string | null;
+    body: string;
+    final_text: string;
+    fingerprint: string | null;
+    problem: { text: string; setup_field?: string } | null;
+    can_approve: boolean;
+    handled: boolean;
+    flags: string[];
+    previous: { subject: string | null; body: string; note: string | null } | null;
+    return_note: string | null;
+    send_error: string | null;
+    notes: string | null;
+    sources: Array<{ url?: string; label?: string; note?: string }>;
+    status: string;
+    is_sample: boolean;
+    sent_at: string | null;
+    updated_at: string;
+  }
+
+  interface OutreachPage {
+    mail: Array<{ id: number; outreach_id: number; sender: string; subject: string | null; body: string; kind: string; received_at: string }>;
+    mailbox: { connected: boolean; checked_at: string | null; error: string | null };
+    numbers: {
+      week: Record<string, number>;
+      total: Record<string, number>;
+      by_reason: Array<{ reason: string; sent: number; replies: number }>;
+      reply_rate: number | null;
+      call_rate: number | null;
+      needed_for_percent: number;
+    };
+    numbers_are_sample: boolean;
+  }
+
   interface EmployeeDetail {
     id: string;
     default_title: string;
@@ -124,9 +165,12 @@
     work_table: 'research' | 'outreach' | 'jobs' | 'posts' | null;
     claude_configured: boolean;
     gateway_configured: boolean;
+    gateway_problem: string | null;
     month_cost: number;
     monthly_limit: number;
     setup_questions: SetupQuestion[];
+    setup_note: { text: string; links: Array<{ label: string; url: string }> } | null;
+    outreach?: OutreachPage;
     setup_answers: Record<string, string>;
     research_limits?: {
       max_v1_days: number;
@@ -160,19 +204,7 @@
       asked_at: string;
       finished_at?: string | null;
     }>;
-    drafts: Array<{
-      id: number;
-      kind: string;
-      recipient: string | null;
-      account: string | null;
-      subject: string | null;
-      body: string;
-      notes: string | null;
-      sources: Array<{ url?: string; label?: string; note?: string }>;
-      status: string;
-      is_sample: boolean;
-      updated_at: string;
-    }>;
+    drafts: DraftView[];
     questions: Array<{
       id: number;
       question: string;
@@ -999,7 +1031,7 @@
 
   /* 3. Per-employee Start setup flow (one question at a time) */
 
-  async function renderEmployeeStart(id: string): Promise<void> {
+  async function renderEmployeeStart(id: string, onlyField?: string): Promise<void> {
     const detail = await apiFetch<EmployeeDetail>(`/api/employees/${encodeURIComponent(id)}`);
     const questions = detail.setup_questions;
     const answers: Record<string, string> = { ...detail.setup_answers };
@@ -1009,7 +1041,20 @@
         answers[q.key] = q.suggested;
       }
     }
-    let step = 0;
+    const asked = questions.findIndex((q) => q.key === onlyField);
+    const single = asked >= 0;
+    let step = single ? asked : 0;
+
+    async function saveOne(): Promise<void> {
+      const key = questions[step].key;
+      try {
+        await apiFetch(`/api/employees/${encodeURIComponent(id)}/setup`, { method: 'PATCH', body: { answers: { [key]: answers[key] || '' } } });
+        showToast('Saved.');
+        location.hash = `#employee/${id}/waiting`;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not save.', true);
+      }
+    }
 
     async function finish(): Promise<void> {
       try {
@@ -1059,11 +1104,21 @@
         return;
       }
 
+      const setupNote = detail.setup_note;
+      if (setupNote) {
+        const links = setupNote.links.map((l) =>
+          el('a', { class: 'link--inline', href: safeHttps(l.url) || '#', target: '_blank', rel: 'noopener noreferrer' }, l.label),
+        );
+        wrap.append(
+          el('div', { class: 'notice notice--quiet' }, el('div', undefined, el('p', undefined, setupNote.text), el('p', { class: 'inline-links' }, ...links))),
+        );
+      }
+
       const q = questions[step];
       const progress = el('progress', { class: 'wizard__progress', max: String(questions.length), value: String(step + 1) });
       const card = el('div', { class: 'card' });
       card.append(
-        el('div', { class: 'wizard__step' }, `Question ${step + 1} of ${questions.length}`),
+        el('div', { class: 'wizard__step' }, single ? 'One answer to change' : `Question ${step + 1} of ${questions.length}`),
         progress,
         el('h2', { class: 'wizard__q' }, q.label),
       );
@@ -1140,6 +1195,15 @@
         isLast ? 'Save and start' : 'Next',
       );
 
+      if (single) {
+        card.append(
+          el('div', { class: 'wizard__actions' }, el('span'), el('button', { type: 'button', class: 'btn btn--primary', onClick: () => void saveOne() }, 'Save')),
+        );
+        wrap.append(card);
+        view.append(wrap);
+        return;
+      }
+
       card.append(
         el('div', { class: 'wizard__actions' }, backBtn, el('div', { class: 'wizard__right' }, skipBtn, nextBtn)),
       );
@@ -1183,18 +1247,262 @@
     }
     const loadedThreads = new Map<number, EmployeeDetail['chats']>();
 
-    function openDraftDrawer(d: EmployeeDetail['drafts'][number]): void {
-      const facts = el(
-        'dl',
-        { class: 'facts' },
-        el('div', undefined, el('dt', undefined, 'Type'), el('dd', undefined, d.kind)),
-        el('div', undefined, el('dt', undefined, 'Status'), el('dd', undefined, d.status)),
-        d.recipient ? el('div', undefined, el('dt', undefined, 'Recipient'), el('dd', undefined, d.recipient)) : null,
-        d.account ? el('div', undefined, el('dt', undefined, 'Account'), el('dd', undefined, d.account)) : null,
-        d.subject ? el('div', undefined, el('dt', undefined, 'Subject'), el('dd', undefined, d.subject)) : null,
-      );
+    const STEP_LABEL: Record<string, string> = { first: 'First message', followup: 'Follow-up', reply: 'Answer to them' };
+    const DRAFT_STATUS: Record<string, { label: string; pill: string }> = {
+      waiting: { label: 'Waiting for you', pill: 'pill--wait' },
+      returned: { label: 'Being rewritten', pill: 'pill--idle' },
+      sending: { label: 'Sending', pill: 'pill--idle' },
+      unsure: { label: 'Check if it arrived', pill: 'pill--warn' },
+      sent: { label: 'Sent', pill: 'pill--active' },
+      sent_by_hand: { label: 'You sent it', pill: 'pill--active' },
+      dropped: { label: 'Dropped', pill: 'pill--idle' },
+    };
 
-      const sourcesWrap: Child[] = [];
+    function draftTitle(d: DraftView): string {
+      return d.subject || (d.step ? STEP_LABEL[d.step] : `${d.kind} draft`);
+    }
+
+    function fact(label: string, value: Child): HTMLElement | null {
+      return value === null || value === undefined || value === '' || value === false
+        ? null
+        : el('div', undefined, el('dt', undefined, label), el('dd', undefined, value));
+    }
+
+    function copyText(text: string, done: string): void {
+      if (!navigator.clipboard) {
+        showToast('Could not access the clipboard. Select the text and copy it.', true);
+        return;
+      }
+      navigator.clipboard.writeText(text).then(
+        () => showToast(done),
+        () => showToast('Could not access the clipboard. Select the text and copy it.', true),
+      );
+    }
+
+    // The first click only asks. The second one, within a few seconds, does it.
+    function sureButton(label: string, sure: string, act: () => Promise<void>): HTMLButtonElement {
+      let armed = false;
+      const btn = el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn--danger btn--sm',
+          onClick: () => {
+            if (armed) {
+              btn.disabled = true;
+              void act();
+              return;
+            }
+            armed = true;
+            btn.textContent = sure;
+            window.setTimeout(() => {
+              armed = false;
+              btn.textContent = label;
+            }, 5000);
+          },
+        },
+        label,
+      );
+      return btn;
+    }
+
+    // Marks the words that are new and the words that went away.
+    function wordDiff(before: string, after: string): HTMLElement {
+      const a = before.match(/\s*\S+/g) || [];
+      const b = after.match(/\s*\S+/g) || [];
+      const w = b.length + 1;
+      const best = new Uint16Array((a.length + 1) * w);
+      for (let i = a.length - 1; i >= 0; i--) {
+        for (let j = b.length - 1; j >= 0; j--) {
+          best[i * w + j] = a[i] === b[j] ? best[(i + 1) * w + j + 1] + 1 : Math.max(best[(i + 1) * w + j], best[i * w + j + 1]);
+        }
+      }
+      const out = el('div', { class: 'mail-text' });
+      const put = (tag: 'span' | 'ins' | 'del', text: string): void => {
+        const last = out.lastElementChild;
+        if (last && last.tagName.toLowerCase() === tag) last.append(text);
+        else out.append(el(tag, undefined, text));
+      };
+      let i = 0;
+      let j = 0;
+      while (i < a.length || j < b.length) {
+        if (i < a.length && j < b.length && a[i] === b[j]) {
+          put('span', a[i]);
+          i++;
+          j++;
+        } else if (j >= b.length || (i < a.length && best[(i + 1) * w + j] >= best[i * w + j + 1])) {
+          put('del', a[i++]);
+        } else {
+          put('ins', b[j++]);
+        }
+      }
+      return out;
+    }
+
+    // Sends one decision about a draft, then shows the page as it is now.
+    async function decideDraft(d: DraftView, path: string, body: Record<string, unknown>, said: (now: DraftView) => string): Promise<void> {
+      try {
+        const now = await apiFetch<DraftView>(`/api/drafts/${d.id}${path}`, { method: path ? 'POST' : 'PATCH', body });
+        drawer.close();
+        const needsALook = now.status === 'unsure' || (now.status === 'waiting' && Boolean(now.send_error));
+        showToast(said(now), needsALook);
+        await refreshWaiting();
+        if (!path || needsALook) openDraftDrawer(now);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'That did not work.';
+        await refreshWaiting();
+        const fresh = await apiFetch<DraftView>(`/api/drafts/${d.id}`).catch(() => null);
+        if (fresh) openDraftDrawer(fresh, message);
+        else showToast(message, true);
+      }
+    }
+
+    async function refreshWaiting(): Promise<void> {
+      const overview = await apiFetch<TeamOverview>('/api/team');
+      updateSidebar(overview, `employee/${id}`);
+      await renderEmployee(id, 'waiting');
+    }
+
+    function openDraftForm(d: DraftView, what: 'edit' | 'back'): void {
+      const cancel = el('button', { type: 'button', class: 'btn btn--sm', onClick: () => openDraftDrawer(d) }, 'Cancel');
+      if (what === 'back') {
+        const note = el('textarea', { id: 'draft-note', rows: '4', maxlength: '2000', placeholder: 'What should change? One or two sentences are enough.' });
+        const go = el(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn--primary',
+            onClick: () => {
+              if (!note.value.trim()) {
+                note.focus();
+                return;
+              }
+              go.disabled = true;
+              void decideDraft(d, '/send-back', { note: note.value }, () => 'Sent back. The new version comes in here.');
+            },
+          },
+          'Send back',
+        );
+        openDrawer(
+          'Send back with a note',
+          [el('label', { for: 'draft-note' }, 'Your note'), note, el('h3', undefined, 'The draft now'), el('div', { class: 'mail-text' }, d.body)],
+          [cancel, go],
+        );
+        note.focus();
+        return;
+      }
+      const isMail = d.kind !== 'message';
+      const to = el('input', { id: 'draft-to', type: 'email', value: d.recipient || '', maxlength: '320' });
+      const subject = el('input', { id: 'draft-subject', type: 'text', value: d.subject || '', maxlength: '200' });
+      const text = el('textarea', { id: 'draft-body', rows: '12', maxlength: '20000' });
+      text.value = d.body;
+      const save = el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn--primary',
+          onClick: () => {
+            save.disabled = true;
+            void decideDraft(
+              d,
+              '',
+              { fingerprint: d.fingerprint, body: text.value, ...(isMail ? { subject: subject.value, recipient: to.value } : {}) },
+              () => 'Saved. Read it once more, then approve.',
+            );
+          },
+        },
+        'Save',
+      );
+      openDrawer(
+        'Edit draft',
+        [
+          el(
+            'div',
+            { class: 'form-stack' },
+            isMail ? el('div', undefined, el('label', { for: 'draft-to' }, 'To'), to) : null,
+            isMail ? el('div', undefined, el('label', { for: 'draft-subject' }, 'Subject'), subject) : null,
+            el('div', undefined, el('label', { for: 'draft-body' }, 'Text'), text),
+            isMail ? el('p', { class: 'field-hint' }, 'Your signature, the stop line and your postal address are added below this text.') : null,
+          ),
+        ],
+        [cancel, save],
+      );
+    }
+
+    function openDraftDrawer(d: DraftView, alert = ''): void {
+      const state = DRAFT_STATUS[d.status] || { label: d.status, pill: 'pill--idle' };
+      const body: Child[] = [];
+      if (alert) body.push(el('div', { class: 'notice notice--bad', role: 'alert' }, alert));
+
+      if (d.status === 'unsure') {
+        body.push(
+          el(
+            'div',
+            { class: 'notice notice--warn' },
+            el(
+              'div',
+              undefined,
+              el('strong', undefined, 'Nobody knows if this one arrived.'),
+              el('p', undefined, `${d.send_error || ''} Look in the Sent folder of your mailbox. It is never sent again by itself.`),
+              d.is_sample
+                ? null
+                : el(
+                    'div',
+                    { class: 'drawer__actions' },
+                    el('button', { type: 'button', class: 'btn btn--sm', onClick: () => void decideDraft(d, '/arrived', { arrived: true }, () => 'Saved as sent.') }, 'It arrived'),
+                    el('button', { type: 'button', class: 'btn btn--sm', onClick: () => void decideDraft(d, '/arrived', { arrived: false }, () => 'Back to waiting.') }, 'It did not arrive'),
+                  ),
+            ),
+          ),
+        );
+      } else if (d.send_error) {
+        body.push(el('div', { class: 'notice notice--warn' }, d.send_error));
+      }
+
+      const open = d.status === 'waiting';
+      if (open && d.problem) {
+        body.push(
+          el(
+            'div',
+            { class: 'notice notice--warn' },
+            el(
+              'span',
+              undefined,
+              `${d.problem.text} `,
+              d.problem.setup_field ? el('a', { class: 'link--inline', href: `#start/${id}/${d.problem.setup_field}` }, 'Add it now') : null,
+            ),
+          ),
+        );
+      }
+      if (open && d.flags.length) {
+        body.push(
+          el('div', { class: 'notice notice--warn' }, el('div', undefined, el('strong', undefined, 'Check this first'), el('ul', { class: 'flag-list' }, ...d.flags.map((f) => el('li', undefined, f))))),
+        );
+      }
+
+      body.push(
+        el(
+          'dl',
+          { class: 'facts' },
+          fact('Status', el('span', { class: `pill ${state.pill}` }, state.label)),
+          fact('To', d.recipient),
+          fact('From', d.account),
+          fact('Subject', d.subject),
+          fact('Step', d.step ? STEP_LABEL[d.step] : d.kind),
+          fact('Sent', d.sent_at ? fmtDateTime(d.sent_at) : null),
+        ),
+        el('h3', undefined, !d.handled ? 'Draft text' : !open ? 'The text' : d.kind === 'message' ? 'The text to paste' : 'Exactly what leaves'),
+        el('div', { class: 'mail-text' }, d.final_text),
+      );
+      if (d.previous && open) {
+        body.push(
+          el('h3', undefined, 'What changed'),
+          d.previous.note ? el('p', { class: 'muted' }, `Your note: ${d.previous.note}`) : null,
+          d.previous.subject && d.previous.subject !== d.subject ? el('p', { class: 'muted' }, `Old subject: ${d.previous.subject}`) : null,
+          wordDiff(d.previous.body, d.body),
+        );
+      }
+      if (d.notes) body.push(el('h3', undefined, 'Notes for you'), renderProse(d.notes));
       if (Array.isArray(d.sources) && d.sources.length) {
         const list = el('ul', { class: 'proof-list' });
         for (const src of d.sources) {
@@ -1203,46 +1511,399 @@
             el(
               'li',
               undefined,
-              href
-                ? el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, src.label || href)
-                : el('span', undefined, src.label || String(src.url || '')),
+              href ? el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, href) : el('span', undefined, src.label || String(src.url || '')),
               src.note ? el('div', { class: 'muted' }, src.note) : null,
             ),
           );
         }
-        sourcesWrap.push(el('h3', undefined, 'Where each fact came from'), list);
+        body.push(el('h3', undefined, 'Where each fact came from'), list);
       }
 
-      const copyBtn = el(
+      const copyBtn = (cls: string): HTMLElement =>
+        el('button', { type: 'button', class: cls, onClick: () => copyText(d.final_text, 'Copied. Paste it, send it, then press "I sent it".') }, 'Copy text');
+      const foot: Child[] = [];
+      if (!d.handled) {
+        foot.push(el('span', { class: 'muted' }, 'Approving these comes in a later version.'), copyBtn('btn btn--primary'));
+      } else if (open && d.is_sample) {
+        foot.push(el('span', { class: 'muted' }, 'Sample data. It can never be sent.'), copyBtn('btn'));
+      } else if (open) {
+        const byHand = d.kind === 'message' || !detail.gateway_configured;
+        if (byHand && d.kind !== 'message') {
+          body.unshift(
+            el('div', { class: 'notice notice--quiet' }, 'No sending gateway is connected. Copy the text, send it from your own mailbox, then press "I sent it".'),
+          );
+        }
+        foot.push(
+          sureButton('Drop', 'Really drop it?', () => decideDraft(d, '/drop', {}, () => 'Dropped.')),
+          el('button', { type: 'button', class: 'btn btn--sm', onClick: () => openDraftForm(d, 'back') }, 'Send back'),
+          el('button', { type: 'button', class: 'btn btn--sm', onClick: () => openDraftForm(d, 'edit') }, 'Edit'),
+        );
+        if (byHand) {
+          foot.push(
+            copyBtn('btn btn--sm'),
+            el('button', { type: 'button', class: 'btn btn--primary', onClick: () => void decideDraft(d, '/sent-by-hand', { fingerprint: d.fingerprint }, () => 'Saved. Follow-ups count from today.') }, 'I sent it'),
+          );
+        } else {
+          const go = el(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn--primary',
+              disabled: !d.can_approve,
+              onClick: () => {
+                go.disabled = true;
+                go.textContent = 'Sending...';
+                void decideDraft(d, '/approve', { fingerprint: d.fingerprint }, (now) =>
+                  now.status === 'sent' ? 'Sent.' : now.status === 'unsure' ? 'We do not know if it arrived. Please check.' : 'Not sent. See why in the draft.',
+                );
+              },
+            },
+            'Approve and send',
+          );
+          foot.push(go);
+        }
+      }
+      openDrawer(draftTitle(d), body, foot);
+    }
+
+    /* Outreach: companies, answers, numbers */
+
+    const COMPANY_STATUS: Record<string, { label: string; pill: string }> = {
+      to_contact: { label: 'New', pill: 'pill--idle' },
+      sent: { label: 'Written to', pill: 'pill--wait' },
+      replied: { label: 'Answered', pill: 'pill--active' },
+      call: { label: 'Call', pill: 'pill--active' },
+      won: { label: 'Won', pill: 'pill--active' },
+      closed: { label: 'Closed', pill: 'pill--idle' },
+    };
+    const REASON_LABEL: Record<string, string> = { complaint: 'Public complaint', broken: 'Something broken', funding: 'New funding', change: 'A change' };
+    const MAIL_LABEL: Record<string, string> = {
+      reply: 'Answer', stop: 'Asked to stop', unclear: 'Not clear', out_of_office: 'Out of office', bounce: 'Bounced', other: 'Automatic message',
+    };
+
+    async function companyAct(companyId: unknown, path: string, body: Record<string, unknown>, said: string): Promise<void> {
+      try {
+        await apiFetch(`/api/outreach/companies${companyId === null ? '' : `/${String(companyId)}`}${path}`, { method: 'POST', body });
+        if (drawer.open) drawer.close();
+        showToast(said);
+        await refreshWaiting();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'That did not work.', true);
+      }
+    }
+
+    function openCompanyDrawer(c: Record<string, unknown>): void {
+      const state = COMPANY_STATUS[String(c.status)] || { label: String(c.status), pill: 'pill--idle' };
+      const site = safeHttps(c.url);
+      const reasonLink = safeHttps(c.reason_url);
+      const mails = (detail.outreach?.mail || []).filter((m) => m.outreach_id === c.id);
+      const theirDrafts = detail.drafts.filter((d) => d.target_id === c.id && d.handled);
+      const link = (href: string): HTMLElement => el('a', { class: 'link--inline', href, target: '_blank', rel: 'noopener noreferrer' }, href.replace(/^https:\/\/(www\.)?/, '').replace(/\/$/, ''));
+      const body: Child[] = [
+        el(
+          'dl',
+          { class: 'facts' },
+          fact('Status', el('span', { class: `pill ${state.pill}` }, c.stopped ? 'Closed for good' : state.label)),
+          fact('Person', [c.contact, c.contact_role].filter(Boolean).map(String).join(', ')),
+          fact('Email', c.email ? `${String(c.email)}${c.bounced ? ' (bounced)' : ''}` : 'None published. Use LinkedIn or their form.'),
+          fact('Website', site ? link(site) : null),
+          fact('Country', c.country ? String(c.country) : null),
+          fact('Next', c.next_step ? String(c.next_step) : null),
+          fact('Follow-ups sent', c.sent_on ? `${String(c.follow_up_count)} of 3` : null),
+          fact('Next follow-up', c.due_at ? fmtDate(String(c.due_at)) : null),
+        ),
+      ];
+      if (c.reason) {
+        body.push(
+          el('h3', undefined, `Reason to write: ${REASON_LABEL[String(c.reason_kind)] || 'noted'}${c.reason_on ? `, ${fmtDate(String(c.reason_on))}` : ''}`),
+          el('p', undefined, String(c.reason)),
+          c.reason_quote ? el('blockquote', { class: 'quote' }, String(c.reason_quote)) : null,
+          reasonLink ? el('p', undefined, link(reasonLink)) : null,
+        );
+      }
+      if (c.notes) body.push(el('h3', undefined, 'Notes'), renderProse(String(c.notes)));
+      if (mails.length) {
+        body.push(el('h3', undefined, 'What they wrote'));
+        for (const m of mails) {
+          body.push(el('div', { class: 'mail-in' }, el('div', { class: 'muted' }, `${MAIL_LABEL[m.kind] || m.kind} · ${m.sender} · ${fmtDateTime(m.received_at)}`), el('div', { class: 'mail-text' }, m.body)));
+        }
+      }
+      if (theirDrafts.length) {
+        body.push(el('h3', undefined, 'Messages'), draftRows(theirDrafts));
+      }
+
+      const foot: Child[] = [];
+      const active = !c.is_sample && !c.stopped;
+      if (active && c.hold) {
+        foot.push(...holdButtons(c));
+      } else if (active) {
+        foot.push(sureButton('Never write again', 'Close them for good?', () => companyAct(c.id, '', { action: 'stop' }, 'Closed for good.')));
+        if (c.status !== 'closed') foot.push(el('button', { type: 'button', class: 'btn btn--sm', onClick: () => void companyAct(c.id, '', { action: 'close' }, 'Closed.') }, 'Close company'));
+        if (c.status === 'to_contact' && !theirDrafts.some((d) => ['waiting', 'returned', 'sending', 'unsure'].includes(d.status))) {
+          foot.push(el('button', { type: 'button', class: 'btn btn--primary', onClick: () => void companyAct(c.id, '/write', {}, 'On it. The draft comes in here.') }, 'Write to them'));
+        }
+        if (c.sent_on) {
+          foot.push(el('button', { type: 'button', class: 'btn btn--sm', onClick: () => openAnsweredForm(c) }, 'They answered'));
+          if (c.status !== 'call' && c.status !== 'won') foot.push(el('button', { type: 'button', class: 'btn btn--sm', onClick: () => void companyAct(c.id, '', { action: 'call' }, 'Saved as a call.') }, 'Call'));
+          if (c.status !== 'won') foot.push(el('button', { type: 'button', class: 'btn btn--sm', onClick: () => void companyAct(c.id, '', { action: 'won' }, 'Nice. Saved as won.') }, 'Won'));
+        }
+      }
+      openDrawer(String(c.company), body, foot);
+    }
+
+    function openAnsweredForm(c: Record<string, unknown>): void {
+      const text = el('textarea', { id: 'answer-text', rows: '6', maxlength: '8000', placeholder: 'Paste what they wrote. You can also leave this empty.' });
+      openDrawer(
+        `${String(c.company)} answered`,
+        [el('label', { for: 'answer-text' }, 'Their answer'), text, el('p', { class: 'field-hint' }, 'Follow-ups stop. With their words, the next run writes an answer for you to approve.')],
+        [
+          el('button', { type: 'button', class: 'btn btn--sm', onClick: () => openCompanyDrawer(c) }, 'Cancel'),
+          el('button', { type: 'button', class: 'btn btn--primary', onClick: () => void companyAct(c.id, '', { action: 'replied', text: text.value }, 'Saved.') }, 'Save'),
+        ],
+      );
+    }
+
+    function holdButtons(c: Record<string, unknown>): HTMLElement[] {
+      return [
+        el('button', { type: 'button', class: 'btn btn--sm', onClick: () => void companyAct(c.id, '', { action: 'stop' }, 'Closed for good.') }, 'Yes, never write again'),
+        el('button', { type: 'button', class: 'btn btn--sm', onClick: () => void companyAct(c.id, '', { action: 'not_a_stop' }, 'Good. It will be answered.') }, 'No, it is a normal answer'),
+      ];
+    }
+
+    function draftRows(list: DraftView[]): HTMLElement {
+      const rows = el('ul', { class: 'rows' });
+      for (const d of list) {
+        const state = DRAFT_STATUS[d.status] || { label: d.status, pill: 'pill--idle' };
+        const c = detail.work_items.find((i) => d.handled && i.id === d.target_id);
+        const about = [c ? String(c.company) : d.recipient || d.account, d.step ? STEP_LABEL[d.step] : ''].filter(Boolean).join(' · ');
+        rows.append(
+          el(
+            'li',
+            undefined,
+            el(
+              'button',
+              { type: 'button', class: 'row', onClick: () => openDraftDrawer(d) },
+              el(
+                'div',
+                { class: 'row__main' },
+                el(
+                  'strong',
+                  undefined,
+                  draftTitle(d),
+                  samplePill(d.is_sample),
+                  d.status === 'waiting' && d.flags.length ? el('span', { class: 'pill pill--warn' }, d.flags.length === 1 ? '1 thing to check' : `${d.flags.length} things to check`) : null,
+                ),
+                el('span', { class: 'row__sub' }, about || d.body.slice(0, 110)),
+              ),
+              el('div', { class: 'row__side' }, el('span', { class: `pill ${state.pill}` }, state.label), el('div', undefined, fmtDate(d.updated_at))),
+            ),
+          ),
+        );
+      }
+      return rows;
+    }
+
+    function numbersCard(page: OutreachPage): HTMLElement {
+      const n = page.numbers;
+      const tile = (label: string, key: string, rate: number | null = null): HTMLElement =>
+        el(
+          'div',
+          { class: 'num' },
+          el('span', { class: 'num__label' }, label),
+          el('strong', undefined, n.total[key]),
+          el('span', { class: 'muted' }, `${n.week[key]} this week${rate === null ? '' : ` · ${rate}%`}`),
+        );
+      const reasons = n.by_reason.map((r) =>
+        el('li', undefined, el('span', undefined, REASON_LABEL[r.reason] || r.reason), el('span', { class: 'muted' }, `${r.sent} written to, ${r.replies} answered`)),
+      );
+      const missing = n.reply_rate === null
+        ? `Percentages show from ${n.needed_for_percent} first messages on. Below that they mean little.`
+        : `${n.total.stopped} asked to stop, ${n.total.bounced} bounced.`;
+      return el(
+        'div',
+        { class: 'card' },
+        el('h2', undefined, 'Numbers', page.numbers_are_sample ? ' ' : null, samplePill(page.numbers_are_sample)),
+        el(
+          'div',
+          { class: 'nums' },
+          tile('First messages', 'first'),
+          tile('Follow-ups', 'followups'),
+          tile('Answered', 'replies', n.reply_rate),
+          tile('Calls', 'calls', n.call_rate),
+          tile('Won', 'won'),
+        ),
+        reasons.length ? el('ul', { class: 'reason-list' }, ...reasons) : null,
+        el('p', { class: 'muted' }, missing),
+      );
+    }
+
+    function openAddCompany(): void {
+      const name = el('input', { id: 'co-name', type: 'text', maxlength: '120' });
+      const url = el('input', { id: 'co-url', type: 'url', maxlength: '500', placeholder: 'https://' });
+      const contact = el('input', { id: 'co-contact', type: 'text', maxlength: '120' });
+      const email = el('input', { id: 'co-email', type: 'email', maxlength: '320' });
+      const notes = el('textarea', { id: 'co-notes', rows: '3', maxlength: '1000' });
+      const row = (label: string, input: HTMLElement): HTMLElement => el('div', undefined, el('label', { for: input.id }, label), input);
+      openDrawer(
+        'Add a company',
+        [
+          el(
+            'div',
+            { class: 'form-stack' },
+            row('Company', name),
+            row('Website (optional)', url),
+            row('Person (optional)', contact),
+            row('Their email (optional)', email),
+            row('Why them? (optional)', notes),
+          ),
+        ],
+        [
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn--primary',
+              onClick: () => void companyAct(null, '', { company: name.value, url: url.value.trim(), contact: contact.value.trim(), email: email.value.trim(), notes: notes.value.trim() }, 'Added. Press Write to them when you are ready.'),
+            },
+            'Add',
+          ),
+        ],
+      );
+      name.focus();
+    }
+
+    function drawOutreach(host: HTMLElement, page: OutreachPage): void {
+      const isBusy = (d: EmployeeDetail): boolean => d.chats.some((c) => !c.is_sample && (c.status === 'working' || c.status === 'queued'));
+      if (isBusy(detail)) {
+        host.append(
+          el('div', { class: 'notice notice--quiet' }, el('span', undefined, 'Working right now. What comes out of it shows up here.'), el('a', { class: 'link--inline', href: `#employee/${id}/chats` }, 'Follow along')),
+        );
+        const myGen = pollGen;
+        const lookAgain = (): void => {
+          pollTimer = window.setTimeout(async () => {
+            const now = drawer.open ? null : await apiFetch<EmployeeDetail>(`/api/employees/${encodeURIComponent(id)}`).catch(() => null);
+            if (myGen !== pollGen) return;
+            if (now && !isBusy(now) && !drawer.open) void refreshWaiting();
+            else lookAgain();
+          }, 4000);
+        };
+        lookAgain();
+      }
+
+      const onHold = detail.work_items.filter((c) => c.hold);
+      if (onHold.length) {
+        const cards = onHold.map((c) => {
+          const m = page.mail.find((x) => x.outreach_id === c.id && x.kind === 'unclear');
+          return el(
+            'div',
+            { class: 'hold' },
+            el('strong', undefined, String(c.company), samplePill(c.is_sample)),
+            el('blockquote', { class: 'quote' }, m ? m.body : String(c.hold)),
+            c.is_sample ? null : el('div', { class: 'drawer__actions' }, ...holdButtons(c)),
+          );
+        });
+        host.append(
+          el('div', { class: 'card' }, el('h2', undefined, 'Do they want you to stop?'), el('p', { class: 'muted' }, 'Nothing goes out to them until you decide.'), ...cards),
+        );
+      }
+
+      const open = detail.drafts.filter((d) => d.handled && ['waiting', 'unsure', 'returned', 'sending'].includes(d.status));
+      host.append(
+        el(
+          'div',
+          { class: 'card' },
+          el('h2', undefined, 'Drafts waiting on you'),
+          open.length ? draftRows(open) : el('p', { class: 'empty' }, 'Nothing waits for you.'),
+        ),
+      );
+
+      const box = page.mailbox;
+      const boxText = !box.connected
+        ? 'No mailbox is connected, so you tell it when someone answers.'
+        : box.error
+          ? `The mailbox could not be read. ${box.error}`
+          : box.checked_at
+            ? `Mailbox read ${fmtDateTime(box.checked_at)}.`
+            : 'The mailbox is read once an hour.';
+      const checkBtn = el(
         'button',
         {
           type: 'button',
-          class: 'btn btn--primary',
-          onClick: () => {
-            navigator.clipboard?.writeText(d.body).then(
-              () => showToast('Draft text copied.'),
-              () => showToast('Could not access clipboard.', true),
-            );
+          class: 'btn btn--sm',
+          onClick: async () => {
+            checkBtn.disabled = true;
+            try {
+              const res = await apiFetch<{ ok: boolean; found?: number; reason?: string }>('/api/outreach/check-mail', { method: 'POST', body: {} });
+              showToast(res.ok ? (res.found ? `${res.found} new.` : 'No new answers.') : res.reason || 'Could not read the mailbox.', !res.ok);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Could not read the mailbox.', true);
+            }
+            await refreshWaiting();
           },
         },
-        'Copy text',
+        'Check mail now',
       );
 
-      openDrawer(
-        d.subject || `${d.kind} draft`,
-        [
-          facts,
-          el('h3', undefined, 'Draft text'),
-          renderProse(d.body),
-          d.notes ? el('h3', undefined, 'Notes') : null,
-          d.notes ? renderProse(d.notes) : null,
-          ...sourcesWrap,
-        ],
-        [
-          el('span', { class: 'muted' }, 'Approval and sending arrive in Part 4.'),
-          copyBtn,
-        ],
+      const live = detail.work_items.filter((c) => c.status !== 'closed');
+      const closed = detail.work_items.filter((c) => c.status === 'closed');
+      const rowsOf = (items: Array<Record<string, unknown>>): HTMLElement => {
+        const list = el('ul', { class: 'rows' });
+        for (const c of items) {
+          const state = COMPANY_STATUS[String(c.status)] || { label: String(c.status), pill: 'pill--idle' };
+          list.append(
+            el(
+              'li',
+              undefined,
+              el(
+                'button',
+                { type: 'button', class: 'row', onClick: () => openCompanyDrawer(c) },
+                el(
+                  'div',
+                  { class: 'row__main' },
+                  el('strong', undefined, String(c.company), samplePill(c.is_sample), c.bounced ? el('span', { class: 'pill pill--warn' }, 'Bounced') : null),
+                  el('span', { class: 'row__sub' }, String(c.next_step || c.reason || '')),
+                ),
+                el(
+                  'div',
+                  { class: 'row__side' },
+                  el('span', { class: `pill ${c.stopped ? 'pill--err' : state.pill}` }, c.stopped ? 'Asked to stop' : state.label),
+                  el('div', undefined, c.due_at ? `Next ${fmtDate(String(c.due_at))}` : fmtDate(String(c.updated_at))),
+                ),
+              ),
+            ),
+          );
+        }
+        return list;
+      };
+      host.append(
+        el(
+          'div',
+          { class: 'card' },
+          el(
+            'div',
+            { class: 'card__head' },
+            el('h2', undefined, 'Companies'),
+            el('div', { class: 'head__actions' }, box.connected ? checkBtn : null, el('button', { type: 'button', class: 'btn btn--sm', onClick: openAddCompany }, 'Add a company')),
+          ),
+          el('p', { class: box.error ? 'error' : 'muted' }, boxText),
+          live.length ? rowsOf(live) : el('p', { class: 'empty' }, 'No companies yet. Add one, or switch on the routine that finds them.'),
+        ),
+        numbersCard(page),
       );
+      if (closed.length) host.append(el('details', { class: 'card fold' }, el('summary', undefined, `Closed (${closed.length})`), rowsOf(closed)));
+      const past = detail.drafts.filter((d) => d.handled && ['sent', 'sent_by_hand', 'dropped'].includes(d.status));
+      if (past.length) host.append(el('details', { class: 'card fold' }, el('summary', undefined, `Sent and dropped (${past.length})`), draftRows(past)));
+
+      // Direct links such as #employee/outreach/waiting/draft, for a look and for screenshots.
+      const wanted: Record<string, DraftView | undefined> = {
+        draft: open.find((d) => d.status === 'waiting' && !d.flags.length),
+        flagged: open.find((d) => d.status === 'waiting' && d.flags.length > 0),
+        changed: open.find((d) => d.previous),
+        unsure: open.find((d) => d.status === 'unsure'),
+      };
+      const target = requestedSub ? wanted[requestedSub] : undefined;
+      if (target) openDraftDrawer(target);
+      else if (requestedSub === 'company' && live[0]) openCompanyDrawer(live[0]);
     }
 
     function openBuildBriefDrawer(item: Record<string, unknown>, briefTextOverride?: string): void {
@@ -2124,29 +2785,10 @@
           host.append(el('div', { class: 'card' }, el('h2', undefined, 'Questions for you'), qList));
         }
 
-        const waitingDrafts = detail.drafts.filter((d) => d.status === 'waiting' || d.status === 'unsure');
+        if (detail.outreach) drawOutreach(host, detail.outreach);
+        const waitingDrafts = detail.outreach ? [] : detail.drafts.filter((d) => d.status === 'waiting' || d.status === 'unsure');
         if (waitingDrafts.length) {
-          const dList = el('ul', { class: 'rows' });
-          for (const d of waitingDrafts) {
-            dList.append(
-              el(
-                'li',
-                undefined,
-                el(
-                  'button',
-                  { type: 'button', class: 'row', onClick: () => openDraftDrawer(d) },
-                  el(
-                    'div',
-                    { class: 'row__main' },
-                    el('strong', undefined, d.subject || `${d.kind} draft`, samplePill(d.is_sample)),
-                    el('span', { class: 'row__sub' }, [d.recipient || d.account, d.body.slice(0, 110)].filter(Boolean).join(' · ')),
-                  ),
-                  el('div', { class: 'row__side' }, el('span', { class: 'pill pill--wait' }, d.status), el('div', undefined, fmtDate(d.updated_at))),
-                ),
-              ),
-            );
-          }
-          host.append(el('div', { class: 'card' }, el('h2', undefined, 'Drafts waiting on you'), dList));
+          host.append(el('div', { class: 'card' }, el('h2', undefined, 'Drafts waiting on you'), draftRows(waitingDrafts)));
         }
 
         const wantedShots = detail.work_table === 'posts'
@@ -2364,8 +3006,8 @@
             const target = detail.work_items.find((i) => i.verdict === 'build');
             if (target) openBuildBriefDrawer(target);
           }
-        } else if (detail.work_table && detail.work_items.length) {
-          const titles: Record<string, string> = { outreach: 'Companies', jobs: 'Roles', posts: 'Posts' };
+        } else if (detail.work_table && !detail.outreach && detail.work_items.length) {
+          const titles: Record<string, string> = { jobs: 'Roles', posts: 'Posts' };
           const wList = el('ul', { class: 'rows' });
           for (const item of detail.work_items) {
             const title = String(item.title || item.company || 'Item');
@@ -3033,8 +3675,8 @@
         el(
           'div',
           { class: 'setting-row' },
-          el('div', undefined, el('strong', undefined, 'Sending gateway'), el('span', { class: 'muted' }, 'Optional GATEWAY_URL and GATEWAY_KEY in .env.')),
-          el('span', { class: snap.gateway_configured ? 'pill pill--active' : 'pill pill--idle' }, snap.gateway_configured ? 'Connected' : 'Copy mode'),
+          el('div', undefined, el('strong', undefined, 'Sending gateway'), el('span', { class: 'muted' }, snap.gateway_problem || 'Optional. Set GATEWAY_URL and GATEWAY_KEY in .env, see docs/gateway.md.')),
+          el('span', { class: snap.gateway_configured ? 'pill pill--active' : 'pill pill--idle' }, snap.gateway_configured ? 'Connected' : snap.gateway_problem ? 'Not working' : 'Copy mode'),
         ),
         el(
           'div',
@@ -3178,7 +3820,7 @@
         await renderSettings();
       } else if (section === 'start' && parts[1]) {
         updateSidebar(overview, `employee/${parts[1]}`);
-        await renderEmployeeStart(parts[1]);
+        await renderEmployeeStart(parts[1], parts[2]);
       } else if (section === 'employee' && parts[1]) {
         updateSidebar(overview, `employee/${parts[1]}`);
         await renderEmployee(parts[1], parts[2], parts[3]);

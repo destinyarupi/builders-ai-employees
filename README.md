@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/banner-dark.png">
-    <img src="docs/screenshots/banner-light.png" alt="Builder's AI Employees: four scheduled AI employees in TypeScript, Node, and Postgres. They prepare. You approve." width="100%">
+    <img src="docs/screenshots/banner-light.png" alt="Builder's AI Employees: four scheduled AI employees in TypeScript, Node, and Postgres. They prepare. You approve. Next to it, the faces of the Product Researcher, Client Outreach, Career Manager and Social Media Manager." width="100%">
   </picture>
 </p>
 

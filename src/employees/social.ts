@@ -18,6 +18,7 @@ export const social: EmployeeDefinition = {
       about: 'Uses web search around your topics to surface rising discussions and draft angles.',
       days: ['mon'],
       time: '05:30',
+      comingLater: 'Comes in a later part (Part 6: Social Media Manager).',
     },
     {
       key: 'personal',
@@ -25,6 +26,7 @@ export const social: EmployeeDefinition = {
       about: 'Turns your recent updates and shared log notes into a personal draft planned for 14:00 next day.',
       days: ['sun', 'tue', 'thu'],
       time: '06:30',
+      comingLater: 'Comes in a later part (Part 6: Social Media Manager).',
     },
     {
       key: 'company',
@@ -32,6 +34,7 @@ export const social: EmployeeDefinition = {
       about: 'Writes a company post draft from real work, launches, or industry news planned for 14:00 next day.',
       days: ['mon', 'wed'],
       time: '06:30',
+      comingLater: 'Comes in a later part (Part 6: Social Media Manager).',
     },
     {
       key: 'review',
@@ -39,6 +42,7 @@ export const social: EmployeeDefinition = {
       about: 'Compares drafts against your final edits to save voice lessons and review the last 30 days.',
       days: ['fri'],
       time: '16:00',
+      comingLater: 'Comes in a later part (Part 6: Social Media Manager).',
     },
   ],
   noteLimits: {

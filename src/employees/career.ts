@@ -18,6 +18,7 @@ export const career: EmployeeDefinition = {
       about: 'Searches public job boards and watched company pages, scores new posts, and prepares the best fits.',
       days: ['mon', 'tue', 'wed', 'thu', 'fri'],
       time: '07:30',
+      comingLater: 'Comes in a later part (Part 5: Career Manager).',
     },
     {
       key: 'follow',
@@ -25,6 +26,7 @@ export const career: EmployeeDefinition = {
       about: 'Checks for replies, updates application status, and drafts follow-ups after 5 to 7 working days.',
       days: ['mon', 'wed', 'fri'],
       time: '09:00',
+      comingLater: 'Comes in a later part (Part 5: Career Manager).',
     },
   ],
   noteLimits: {

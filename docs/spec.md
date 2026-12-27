@@ -108,7 +108,21 @@ On Monday it opens each saved product or subject and compares it with last time:
 
 #### What it needs from you first
 
-**Things:** no accounts. The forums and reviews above can be read without a key.
+**Things:** no accounts. The forums and reviews below can be read without a key.
+
+#### Public sources fetched by the server (checked 2026-12-27)
+
+Every other website goes through Claude's `web_fetch`. Server fetches allow `https://` only, check the host on every redirect, enforce a timeout and size limit, and cache answers for 6 hours.
+
+| Source | Host | Endpoint used | Terms / documentation |
+| --- | --- | --- | --- |
+| Hacker News | `hn.algolia.com` | `/api/v1/search_by_date` | [Algolia HN Search API](https://hn.algolia.com/api) (keyless, 10,000 req/hour per IP) |
+| n8n Community Forum | `community.n8n.io` | `/search.json` (Discourse) | [n8n Community Terms of Service](https://community.n8n.io/tos) |
+| OpenAI Developer Community | `community.openai.com` | `/search.json` (Discourse) | [OpenAI Terms of Use](https://openai.com/policies/terms-of-use) |
+| Software Recommendations | `api.stackexchange.com` | `/2.3/search/advanced?site=softwarerecs&filter=withbody` | [Stack Exchange API Terms of Use](https://stackexchange.com/legal/api-terms) (keyless, 300 req/day per IP, attribution preserved) |
+| Apple App Store 1 to 3 star reviews | `itunes.apple.com` | `/search` and `/<country>/rss/customerreviews/id=<id>/sortBy=mostRecent/json` | [Apple iTunes Search API docs](https://developer.apple.com/library/archive/documentation/iTunes/Conceptual/iTunesSearchAPI/index.html) and [Apple Media Services Terms](https://www.apple.com/legal/internet-services/itunes/) (text reviews and store links only; no artwork re-hosting) |
+
+Reddit and review sites (such as G2 or Capterra) are not fetched directly by the server and are read through Claude's `web_search` and `web_fetch` tools instead.
 
 **Questions, with a suggested answer to change:**
 

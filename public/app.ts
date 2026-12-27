@@ -32,6 +32,7 @@
     waiting_count: number;
     last_did: { body: string; at: string; is_sample: boolean } | null;
     next_routine: { name: string; label: string; enabled: boolean } | null;
+    failed_routine: { key: string; name: string; error: string; at: string | null } | null;
     month_cost: number;
     routines_enabled: number;
     routines_total: number;
@@ -93,12 +94,19 @@
     days: string[];
     days_label: string;
     run_time: string;
+    next_run_label: string;
     last_run_on: string | null;
     last_run_at: string | null;
     last_status: string | null;
+    last_error: string | null;
+    last_summary: string | null;
+    last_cost: number | null;
+    last_chat_id: number | null;
     avg_cost: number | null;
     measured_runs: number;
     expected_cost_label: string;
+    coming_later: string | null;
+    running: boolean;
   }
 
   interface EmployeeDetail {
@@ -193,6 +201,7 @@
   let pollTimer: number | null = null;
   let pollGen = 0;
   let initialRouteChecked = false;
+  let pendingChatDraft: { employeeId: string; text: string } | null = null;
 
   function stopPolling(): void {
     pollGen++;
@@ -509,6 +518,7 @@
   }
 
   function openDrawer(title: string, bodyNodes: Child[], footNodes: Child[] = []): void {
+    if (drawer.open) drawer.close();
     clear(drawer);
     const closeBtn = el('button', { type: 'button', class: 'btn btn--sm', onClick: () => drawer.close() }, 'Close');
     const head = el('div', { class: 'drawer__head' }, el('h2', { id: 'drawer-title' }, title), closeBtn);
@@ -708,6 +718,14 @@
             el('dd', undefined, nextText),
           ),
         ),
+        emp.failed_routine
+          ? el(
+              'div',
+              { class: 'routine-alert' },
+              el('strong', undefined, `${emp.failed_routine.name} failed: `),
+              emp.failed_routine.error,
+            )
+          : null,
         el(
           'div',
           { class: 'emp-card__foot' },
@@ -1221,38 +1239,29 @@
       );
     }
 
-    function openResearchDrawer(item: Record<string, unknown>): void {
-      const proof = Array.isArray(item.proof) ? (item.proof as Array<{ url?: string; quote?: string; note?: string }>) : [];
-      const proofList = el('ul', { class: 'proof-list' });
-      for (const p of proof) {
-        const href = safeHttps(p.url);
-        proofList.append(
-          el(
-            'li',
-            undefined,
-            href ? el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, href) : el('span', undefined, String(p.url || '')),
-            p.quote ? el('div', { class: 'muted' }, p.quote) : null,
-            p.note ? el('div', { class: 'muted' }, p.note) : null,
-          ),
-        );
-      }
-      const briefText = [
-        `# ${String(item.title || '')}`,
-        item.problem ? `Problem: ${String(item.problem)}` : '',
-        item.build_scope ? `Version 1 scope:\n${String(item.build_scope)}` : '',
-        item.build_stack ? `Stack and costs:\n${String(item.build_stack)}` : '',
-        item.build_steps ? `Steps:\n${String(item.build_steps)}` : '',
-      ].filter(Boolean).join('\n\n');
+    function openBuildBriefDrawer(item: Record<string, unknown>, briefTextOverride?: string): void {
+      const briefText =
+        briefTextOverride ||
+        String(item.build_brief || '') ||
+        [
+          `# Build Brief: ${String(item.title || '')}`,
+          item.problem ? `Problem: ${String(item.problem)}` : '',
+          item.build_scope ? `Version 1 scope:\n${String(item.build_scope)}` : '',
+          item.build_stack ? `Stack and costs:\n${String(item.build_stack)}` : '',
+          item.build_steps ? `Steps:\n${String(item.build_steps)}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
 
-      const copyBrief = el(
+      const copyBtn = el(
         'button',
         {
           type: 'button',
           class: 'btn btn--primary',
           onClick: () => {
             navigator.clipboard?.writeText(briefText).then(
-              () => showToast('Build brief copied.'),
-              () => showToast('Could not copy build brief.', true),
+              () => showToast('Build brief copied for your coding tool.'),
+              () => showToast('Could not access clipboard.', true),
             );
           },
         },
@@ -1260,28 +1269,212 @@
       );
 
       openDrawer(
-        String(item.title || 'Research finding'),
+        `Build brief: ${String(item.title || 'Finding')}`,
         [
           el(
-            'dl',
-            { class: 'facts' },
-            el('div', undefined, el('dt', undefined, 'Verdict'), el('dd', undefined, String(item.verdict || 'pending'))),
-            el('div', undefined, el('dt', undefined, 'Who'), el('dd', undefined, String(item.who || ''))),
-            el('div', undefined, el('dt', undefined, 'Pay today'), el('dd', undefined, String(item.pay_today || ''))),
-            el('div', undefined, el('dt', undefined, 'Pricing'), el('dd', undefined, String(item.pricing || ''))),
+            'p',
+            { class: 'muted' },
+            'Paste this brief directly into your coding tool. It includes the problem, opened proof, scope, stack, and steps.',
           ),
-          item.problem ? el('h3', undefined, 'The problem') : null,
-          item.problem ? renderProse(String(item.problem)) : null,
-          item.case_against ? el('h3', undefined, 'Case against it') : null,
-          item.case_against ? renderProse(String(item.case_against)) : null,
-          proof.length ? el('h3', undefined, 'Proof links') : null,
-          proof.length ? proofList : null,
-          item.build_steps ? el('h3', undefined, 'How to build it') : null,
-          item.build_steps ? renderProse(String(item.build_steps)) : null,
-          item.launch_where ? el('h3', undefined, 'Launch') : null,
-          item.launch_where ? renderProse(String(item.launch_where)) : null,
+          el('pre', { class: 'brief-box' }, briefText),
         ],
-        [el('span', { class: 'muted' }, String(item.verdict_why || '')), copyBrief],
+        [
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn--sm',
+              onClick: () => openResearchDrawer(item),
+            },
+            'Back to report',
+          ),
+          copyBtn,
+        ],
+      );
+    }
+
+    function openResearchDrawer(item: Record<string, unknown>): void {
+      const proof = Array.isArray(item.proof)
+        ? (item.proof as Array<{ url?: string; quote?: string; who?: string; opened_at?: string; note?: string }>)
+        : [];
+      const proofList = el('ul', { class: 'proof-list' });
+      for (const p of proof) {
+        const href = safeHttps(p.url);
+        const byLine = [p.who ? `By ${p.who}` : '', p.opened_at ? `Opened ${fmtDateTime(p.opened_at)}` : '']
+          .filter(Boolean)
+          .join(' · ');
+        proofList.append(
+          el(
+            'li',
+            undefined,
+            href
+              ? el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, href)
+              : el('span', undefined, String(p.url || '')),
+            byLine ? el('div', { class: 'muted' }, byLine) : null,
+            p.quote ? el('div', undefined, `"${p.quote}"`) : null,
+            p.note ? el('div', { class: 'muted' }, p.note) : null,
+          ),
+        );
+      }
+
+      const findingId = Number(item.id);
+      const isDrop = item.verdict === 'drop';
+
+      async function sendDecision(decision: 'build' | 'later' | 'no'): Promise<void> {
+        try {
+          const res = await apiFetch<{ finding: Record<string, unknown>; build_brief: string | null }>(
+            `/api/research/${findingId}/decide`,
+            { method: 'POST', body: { decision } },
+          );
+          if (decision === 'build') {
+            showToast('Marked to build. Build brief ready to copy.');
+            await renderEmployee(id, 'waiting');
+            openBuildBriefDrawer(res.finding, res.build_brief || undefined);
+          } else {
+            drawer.close();
+            showToast(decision === 'later' ? 'Saved for later.' : 'Marked as no.');
+            await renderEmployee(id, 'waiting');
+          }
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Could not update finding.', true);
+        }
+      }
+
+      const askBtn = el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn--sm',
+          onClick: () => {
+            pendingChatDraft = {
+              employeeId: id,
+              text: `About finding #${findingId} ("${String(item.title || '')}"): `,
+            };
+            drawer.close();
+            location.hash = `#employee/${encodeURIComponent(id)}/chats/new`;
+          },
+        },
+        'Ask a question',
+      );
+
+      const footActions: Child[] = [];
+      if (!isDrop) {
+        footActions.push(
+          el('button', { type: 'button', class: 'btn btn--primary btn--sm', onClick: () => void sendDecision('build') }, 'Build it'),
+          el('button', { type: 'button', class: 'btn btn--sm', onClick: () => void sendDecision('later') }, 'Later'),
+          el('button', { type: 'button', class: 'btn btn--danger btn--sm', onClick: () => void sendDecision('no') }, 'No'),
+        );
+      }
+      footActions.push(askBtn);
+
+      const facts = el(
+        'dl',
+        { class: 'facts' },
+        el('div', undefined, el('dt', undefined, 'Verdict'), el('dd', undefined, String(item.verdict || 'pending'))),
+        el('div', undefined, el('dt', undefined, 'Status'), el('dd', undefined, String(item.status || 'new'))),
+        item.who ? el('div', undefined, el('dt', undefined, 'Who'), el('dd', undefined, String(item.who))) : null,
+        item.v1_days ? el('div', undefined, el('dt', undefined, 'V1 build time'), el('dd', undefined, `${String(item.v1_days)} days`)) : null,
+        item.monthly_cost !== undefined && item.monthly_cost !== null
+          ? el('div', undefined, el('dt', undefined, 'Running cost'), el('dd', undefined, `${fmtMoney(Number(item.monthly_cost))}/month`))
+          : null,
+        item.pricing ? el('div', undefined, el('dt', undefined, 'Starting price'), el('dd', undefined, String(item.pricing))) : null,
+      );
+
+      openDrawer(
+        String(item.title || 'Research finding'),
+        [
+          facts,
+          item.verdict_why ? el('p', { class: 'muted' }, String(item.verdict_why)) : null,
+          item.problem ? el('h3', undefined, '1. The problem') : null,
+          item.problem ? renderProse(String(item.problem)) : null,
+          item.how_often ? el('p', undefined, el('strong', undefined, 'How often: '), String(item.how_often)) : null,
+          item.cost_to_them ? el('p', undefined, el('strong', undefined, 'Cost to them: '), String(item.cost_to_them)) : null,
+          item.example ? el('p', undefined, el('strong', undefined, 'Real example: '), String(item.example)) : null,
+          item.case_against ? el('h4', undefined, 'Case against it') : null,
+          item.case_against ? renderProse(String(item.case_against)) : null,
+          proof.length ? el('h3', undefined, '2. The proof') : null,
+          proof.length ? proofList : null,
+          item.pay_today || item.rivals ? el('h3', undefined, '3. Money and rivals') : null,
+          item.pay_today ? el('p', undefined, el('strong', undefined, 'Who pays today: '), String(item.pay_today)) : null,
+          item.rivals ? renderProse(String(item.rivals)) : null,
+          item.build_scope || item.build_stack || item.build_steps ? el('h3', undefined, '4. How to build it') : null,
+          item.build_scope ? renderProse(String(item.build_scope)) : null,
+          item.build_stack ? el('p', undefined, el('strong', undefined, 'Tools and costs: '), String(item.build_stack)) : null,
+          item.build_steps ? renderProse(String(item.build_steps)) : null,
+          item.build_by_owner ? el('p', undefined, el('strong', undefined, 'Only you can do: '), String(item.build_by_owner)) : null,
+          item.launch_where || item.launch_posts ? el('h3', undefined, '5. How to launch it') : null,
+          item.launch_where ? el('p', undefined, el('strong', undefined, 'Where to publish: '), String(item.launch_where)) : null,
+          item.launch_posts ? renderProse(String(item.launch_posts)) : null,
+          item.watchlist_notes ? el('h3', undefined, 'Watchlist updates') : null,
+          item.watchlist_notes ? renderProse(String(item.watchlist_notes)) : null,
+        ],
+        [el('div', { class: 'drawer__actions' }, ...footActions)],
+      );
+    }
+
+    function openEditRoutineDrawer(r: RoutineView): void {
+      const allDays: Array<[string, string]> = [
+        ['mon', 'Mon'],
+        ['tue', 'Tue'],
+        ['wed', 'Wed'],
+        ['thu', 'Thu'],
+        ['fri', 'Fri'],
+        ['sat', 'Sat'],
+        ['sun', 'Sun'],
+      ];
+      const chosen = new Set(r.days);
+      const dayGrid = el('div', { class: 'day-picker' });
+      for (const [code, label] of allDays) {
+        const cb = el('input', {
+          type: 'checkbox',
+          id: `r-day-${code}`,
+          checked: chosen.has(code),
+          onChange: () => {
+            if (cb.checked) chosen.add(code);
+            else chosen.delete(code);
+          },
+        });
+        dayGrid.append(el('label', { class: 'day-chip', for: `r-day-${code}` }, cb, el('span', undefined, label)));
+      }
+
+      const timeInput = el('input', {
+        id: 'r-time-input',
+        type: 'time',
+        value: r.run_time,
+      });
+
+      const saveBtn = el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn--primary',
+          onClick: async () => {
+            try {
+              await apiFetch(`/api/employees/${encodeURIComponent(id)}/routines/${encodeURIComponent(r.key)}`, {
+                method: 'PATCH',
+                body: { days: Array.from(chosen), run_time: timeInput.value },
+              });
+              drawer.close();
+              showToast('Schedule updated.');
+              await renderEmployee(id, 'routines');
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Could not update schedule.', true);
+            }
+          },
+        },
+        'Save schedule',
+      );
+
+      openDrawer(
+        `Edit ${r.name}`,
+        [
+          el('p', { class: 'muted' }, r.about),
+          el('label', { class: 'label' }, 'Days'),
+          dayGrid,
+          el('label', { for: 'r-time-input' }, 'Time (24-hour, your workspace time zone)'),
+          timeInput,
+        ],
+        [el('span', { class: 'muted' }, `Expected cost: ${r.expected_cost_label}`), saveBtn],
       );
     }
 
@@ -1716,6 +1909,10 @@
           rows: '3',
           placeholder: `Ask ${detail.display_name} something...`,
         });
+        if (pendingChatDraft && pendingChatDraft.employeeId === id && selectedThreadId === null) {
+          msgInput.value = pendingChatDraft.text;
+          pendingChatDraft = null;
+        }
         const sendBtn = el('button', { type: 'submit', class: 'btn btn--primary' }, 'Send');
         const composer = el(
           'form',
@@ -1955,32 +2152,171 @@
           host.append(el('div', { class: 'card' }, el('h2', undefined, 'Photo and clip requests'), sList));
         }
 
-        if (detail.work_table === 'research' && detail.work_items.length) {
-          const rList = el('ul', { class: 'rows' });
-          for (const item of detail.work_items) {
-            rList.append(
-              el(
-                'li',
-                undefined,
-                el(
-                  'button',
-                  { type: 'button', class: 'row', onClick: () => openResearchDrawer(item) },
+        if (detail.work_table === 'research') {
+          const ideaInput = el('textarea', {
+            id: 'research-idea-input',
+            rows: '2',
+            placeholder: 'Have a product problem in mind? Save it here and Product Researcher will investigate it first on the next run.',
+          });
+          const ideaBtn = el(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn--primary',
+              onClick: async () => {
+                if (!ideaInput.value.trim()) return;
+                ideaBtn.disabled = true;
+                try {
+                  await apiFetch('/api/research/ideas', {
+                    method: 'POST',
+                    body: { idea: ideaInput.value },
+                  });
+                  ideaInput.value = '';
+                  showToast('Idea saved. It will be researched first on the next run.');
+                  await renderEmployee(id, 'waiting');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Could not save idea.', true);
+                  ideaBtn.disabled = false;
+                }
+              },
+            },
+            'Queue idea',
+          );
+          const queuedIdeas = detail.extra_items;
+          const queuedList = queuedIdeas.length
+            ? el(
+                'ul',
+                { class: 'rows' },
+                ...queuedIdeas.map((idea) =>
                   el(
-                    'div',
-                    { class: 'row__main' },
-                    el('strong', undefined, String(item.title || 'Finding'), samplePill(item.is_sample)),
-                    el('span', { class: 'row__sub' }, String(item.problem || item.verdict_why || '')),
-                  ),
-                  el(
-                    'div',
-                    { class: 'row__side' },
-                    el('span', { class: item.verdict === 'build' ? 'pill pill--active' : 'pill pill--idle' }, String(item.verdict || item.status)),
+                    'li',
+                    undefined,
+                    el(
+                      'div',
+                      { class: 'row' },
+                      el(
+                        'div',
+                        { class: 'row__main' },
+                        el('strong', undefined, String(idea.idea || '')),
+                        el('span', { class: 'row__sub' }, `Queued ${fmtDate(String(idea.created_at || ''))}`),
+                      ),
+                      el(
+                        'div',
+                        { class: 'row__side' },
+                        el(
+                          'button',
+                          {
+                            type: 'button',
+                            class: 'btn btn--danger btn--sm',
+                            onClick: async () => {
+                              try {
+                                await apiFetch(`/api/research/ideas/${String(idea.id)}`, { method: 'DELETE' });
+                                showToast('Idea removed.');
+                                await renderEmployee(id, 'waiting');
+                              } catch (err) {
+                                showToast(err instanceof Error ? err.message : 'Could not remove idea.', true);
+                              }
+                            },
+                          },
+                          'Remove',
+                        ),
+                      ),
+                    ),
                   ),
                 ),
+              )
+            : null;
+          host.append(
+            el(
+              'div',
+              { class: 'card' },
+              el('h2', undefined, 'Research my idea'),
+              el(
+                'div',
+                { class: 'update-box' },
+                el(
+                  'div',
+                  { class: 'update-box__field' },
+                  el('label', { for: 'research-idea-input', class: 'visually-hidden' }, 'Research my idea'),
+                  ideaInput,
+                ),
+                ideaBtn,
+              ),
+              queuedList,
+            ),
+          );
+
+          const waitingFindings = detail.work_items.filter((i) => i.status === 'new');
+          const buildFindings = detail.work_items.filter((i) => i.status === 'build');
+          const laterFindings = detail.work_items.filter((i) => i.status === 'later');
+          const droppedFindings = detail.work_items.filter((i) => i.status === 'dropped' || i.status === 'no');
+
+          function renderFindingRows(items: Array<Record<string, unknown>>): HTMLElement {
+            const list = el('ul', { class: 'rows' });
+            for (const item of items) {
+              const pillCls =
+                item.verdict === 'build'
+                  ? 'pill pill--active'
+                  : item.verdict === 'drop'
+                    ? 'pill pill--idle'
+                    : 'pill pill--wait';
+              list.append(
+                el(
+                  'li',
+                  undefined,
+                  el(
+                    'button',
+                    { type: 'button', class: 'row', onClick: () => openResearchDrawer(item) },
+                    el(
+                      'div',
+                      { class: 'row__main' },
+                      el('strong', undefined, String(item.title || 'Finding'), samplePill(item.is_sample)),
+                      el('span', { class: 'row__sub' }, String(item.verdict_why || item.problem || '')),
+                    ),
+                    el(
+                      'div',
+                      { class: 'row__side' },
+                      el('span', { class: pillCls }, String(item.verdict || item.status)),
+                      el('div', undefined, fmtDate(String(item.updated_at || item.created_at || ''))),
+                    ),
+                  ),
+                ),
+              );
+            }
+            return list;
+          }
+
+          if (waitingFindings.length) {
+            host.append(el('div', { class: 'card' }, el('h2', undefined, 'Findings waiting on you'), renderFindingRows(waitingFindings)));
+          }
+          if (buildFindings.length) {
+            host.append(el('div', { class: 'card' }, el('h2', undefined, 'To build'), renderFindingRows(buildFindings)));
+          }
+          if (laterFindings.length) {
+            host.append(el('div', { class: 'card' }, el('h2', undefined, 'Saved for later'), renderFindingRows(laterFindings)));
+          }
+          if (droppedFindings.length) {
+            host.append(
+              el(
+                'details',
+                { class: 'card fold' },
+                el('summary', undefined, `Dropped and passed (${droppedFindings.length})`),
+                renderFindingRows(droppedFindings),
               ),
             );
           }
-          host.append(el('div', { class: 'card' }, el('h2', undefined, 'Findings'), rList));
+
+          // Support direct sub-routes (#employee/researcher/waiting/build|drop|brief) for inspection and screenshots.
+          if (requestedSub === 'build') {
+            const target = detail.work_items.find((i) => i.verdict === 'build');
+            if (target) openResearchDrawer(target);
+          } else if (requestedSub === 'drop') {
+            const target = detail.work_items.find((i) => i.verdict === 'drop');
+            if (target) openResearchDrawer(target);
+          } else if (requestedSub === 'brief') {
+            const target = detail.work_items.find((i) => i.verdict === 'build');
+            if (target) openBuildBriefDrawer(target);
+          }
         } else if (detail.work_table && detail.work_items.length) {
           const titles: Record<string, string> = { outreach: 'Companies', jobs: 'Roles', posts: 'Posts' };
           const wList = el('ul', { class: 'rows' });
@@ -2080,36 +2416,235 @@
             'div',
             { class: 'card__head' },
             el('h2', undefined, 'Routines'),
-            el('span', { class: 'muted' }, 'Automatic scheduling and Run now arrive in Part 3. All routines stay off until you switch them on.'),
+            el(
+              'span',
+              { class: 'muted' },
+              detail.started
+                ? 'Routines run on your workspace time zone at most once a day.'
+                : 'Press Start above before switching on any routine.',
+            ),
           ),
         );
         const list = el('ul', { class: 'rows' });
         for (const r of detail.routines) {
+          const isComingLater = Boolean(r.coming_later);
+          const lastMetaParts: string[] = [];
+          if (r.last_run_at) {
+            lastMetaParts.push(`Last run: ${fmtDateTime(r.last_run_at)} (${r.last_status || 'done'})`);
+          } else {
+            lastMetaParts.push('Never run yet');
+          }
+          if (r.last_cost !== null && r.last_cost !== undefined) {
+            lastMetaParts.push(`Last cost: ${fmtMoney(r.last_cost)}`);
+          }
+          lastMetaParts.push(`Expected cost: ${r.expected_cost_label}`);
+
+          let controls: HTMLElement;
+          if (isComingLater) {
+            controls = el(
+              'div',
+              { class: 'routine-controls' },
+              el('span', { class: 'pill pill--idle' }, 'Comes in a later part'),
+            );
+          } else {
+            const toggle = el('input', {
+              type: 'checkbox',
+              class: 'switch',
+              'aria-label': `Switch ${r.name} on or off`,
+              checked: r.enabled,
+              disabled: !detail.started && !r.enabled,
+              onChange: async () => {
+                const want = toggle.checked;
+                try {
+                  await apiFetch(`/api/employees/${encodeURIComponent(id)}/routines/${encodeURIComponent(r.key)}`, {
+                    method: 'PATCH',
+                    body: { enabled: want },
+                  });
+                  showToast(want ? `${r.name} switched on.` : `${r.name} switched off.`);
+                  await renderEmployee(id, 'routines');
+                } catch (err) {
+                  toggle.checked = !want;
+                  showToast(err instanceof Error ? err.message : 'Could not change routine.', true);
+                }
+              },
+            });
+
+            const editBtn = el(
+              'button',
+              { type: 'button', class: 'btn btn--sm', onClick: () => openEditRoutineDrawer(r) },
+              'Edit',
+            );
+
+            const runBtn = el(
+              'button',
+              {
+                type: 'button',
+                class: 'btn btn--primary btn--sm',
+                disabled: r.running,
+                onClick: async () => {
+                  runBtn.disabled = true;
+                  runBtn.textContent = 'Starting...';
+                  try {
+                    const res = await apiFetch<{ status: string; reason?: string; chat?: { thread_id?: number } }>(
+                      `/api/employees/${encodeURIComponent(id)}/routines/${encodeURIComponent(r.key)}/run`,
+                      { method: 'POST', body: {} },
+                    );
+                    if (res.status === 'skipped') {
+                      showToast(res.reason || 'Nothing to do right now. Skipped at zero cost.');
+                      await renderEmployee(id, 'routines');
+                    } else {
+                      showToast(`${r.name} started.`);
+                      const tid = res.chat?.thread_id ? String(res.chat.thread_id) : undefined;
+                      await renderEmployee(id, 'chats', tid);
+                    }
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'Could not start routine.', true);
+                    runBtn.disabled = false;
+                    runBtn.textContent = 'Run now';
+                  }
+                },
+              },
+              r.running ? 'Running...' : 'Run now',
+            );
+
+            controls = el('div', { class: 'routine-controls' }, toggle, editBtn, runBtn);
+          }
+
           list.append(
             el(
               'li',
               undefined,
               el(
                 'div',
-                { class: 'row' },
+                { class: 'row row--routine' },
                 el(
                   'div',
                   { class: 'row__main' },
-                  el('strong', undefined, r.name),
+                  el(
+                    'strong',
+                    undefined,
+                    r.name,
+                    ' ',
+                    r.last_status === 'failed'
+                      ? el('span', { class: 'pill pill--err' }, 'Failed')
+                      : r.last_status === 'skipped'
+                        ? el('span', { class: 'pill pill--idle' }, 'Skipped')
+                        : r.running
+                          ? el('span', { class: 'pill pill--wait' }, 'Running')
+                          : null,
+                  ),
                   el('span', { class: 'row__sub' }, r.about),
-                  el('span', { class: 'row__sub' }, `Schedule: ${r.days_label} at ${r.run_time} · Expected cost: ${r.expected_cost_label}`),
+                  el(
+                    'span',
+                    { class: 'row__sub' },
+                    `Schedule: ${r.days_label} at ${r.run_time}${r.enabled ? ` · Next: ${r.next_run_label}` : ' (off)'}`,
+                  ),
+                  el('span', { class: 'row__sub' }, lastMetaParts.join(' · ')),
+                  r.last_summary ? el('span', { class: 'row__sub' }, r.last_summary) : null,
+                  r.last_status === 'failed' && r.last_error
+                    ? el('div', { class: 'routine-alert' }, r.last_error)
+                    : null,
                 ),
-                el(
-                  'div',
-                  { class: 'row__side' },
-                  el('span', { class: r.enabled ? 'pill pill--active' : 'pill pill--idle' }, r.enabled ? 'On' : 'Off'),
-                ),
+                controls,
               ),
             ),
           );
         }
         card.append(list);
         host.append(card);
+
+        // Product Researcher watchlist manager (up to 8 items) right below routines.
+        if (detail.note_limits.watch) {
+          const watchItems = detail.notes.filter((n) => n.kind === 'watch');
+          const watchMax = detail.note_limits.watch.maxCount;
+          const realWatchCount = watchItems.filter((n) => !n.is_sample).length;
+          const watchInput = el('input', {
+            id: 'watchlist-input',
+            type: 'text',
+            maxlength: String(detail.note_limits.watch.maxChars),
+            placeholder: 'Add a product, rival URL, or topic to watch on Mondays...',
+          });
+          const addWatchBtn = el(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn--primary btn--sm',
+              disabled: realWatchCount >= watchMax,
+              onClick: async () => {
+                if (!watchInput.value.trim()) return;
+                try {
+                  await apiFetch(`/api/employees/${encodeURIComponent(id)}/notes`, {
+                    method: 'POST',
+                    body: { kind: 'watch', body: watchInput.value },
+                  });
+                  watchInput.value = '';
+                  showToast('Added to watchlist.');
+                  await renderEmployee(id, 'routines');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Could not add to watchlist.', true);
+                }
+              },
+            },
+            'Add',
+          );
+
+          const watchCard = el('div', { class: 'card' });
+          watchCard.append(
+            el(
+              'div',
+              { class: 'card__head' },
+              el('h2', undefined, `Watchlist (${realWatchCount} / ${watchMax})`),
+              el('span', { class: 'muted' }, 'An empty watchlist skips Monday runs at zero cost.'),
+            ),
+            el(
+              'div',
+              { class: 'update-box' },
+              el('div', { class: 'update-box__field' }, el('label', { for: 'watchlist-input', class: 'visually-hidden' }, 'Add watchlist item'), watchInput),
+              addWatchBtn,
+            ),
+          );
+          if (!watchItems.length) {
+            watchCard.append(el('p', { class: 'empty' }, 'Nothing on the watchlist yet.'));
+          } else {
+            const wList = el('ul', { class: 'rows' });
+            for (const w of watchItems) {
+              wList.append(
+                el(
+                  'li',
+                  undefined,
+                  el(
+                    'div',
+                    { class: 'row' },
+                    el('div', { class: 'row__main' }, el('strong', undefined, w.body, samplePill(w.is_sample)), el('span', { class: 'row__sub' }, `Saved ${fmtDate(w.at)}`)),
+                    el(
+                      'div',
+                      { class: 'row__side' },
+                      el(
+                        'button',
+                        {
+                          type: 'button',
+                          class: 'btn btn--danger btn--sm',
+                          onClick: async () => {
+                            try {
+                              await apiFetch(`/api/employees/${encodeURIComponent(id)}/notes/${w.id}`, { method: 'DELETE' });
+                              showToast('Removed from watchlist.');
+                              await renderEmployee(id, 'routines');
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : 'Could not remove item.', true);
+                            }
+                          },
+                        },
+                        'Remove',
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
+            watchCard.append(wList);
+          }
+          host.append(watchCard);
+        }
         return;
       }
 
@@ -2204,6 +2739,17 @@
     );
 
     if (!detail.claude_configured) view.append(claudeQuietNotice());
+    const failedRoutine = detail.routines.find((r) => r.last_status === 'failed');
+    if (failedRoutine) {
+      view.append(
+        el(
+          'div',
+          { class: 'routine-alert routine-alert--banner' },
+          el('strong', undefined, `${failedRoutine.name} failed: `),
+          failedRoutine.last_error || 'The last scheduled run failed. Open Routines or Chats to review.',
+        ),
+      );
+    }
 
     const tabBar = el('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Employee sections' });
     const tabHost = el('div');
@@ -2476,6 +3022,7 @@
   /* Router */
 
   async function route(): Promise<void> {
+    if (drawer.open) drawer.close();
     view.classList.add('loading');
     try {
       const overview = await apiFetch<TeamOverview>('/api/team');

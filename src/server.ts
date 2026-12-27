@@ -6,10 +6,12 @@ import path from 'path';
 import * as auth from './auth';
 import * as backup from './backup';
 import * as brand from './brand';
+import * as clock from './clock';
 import config, { redactSecrets, validateConfig } from './config';
 import * as db from './db';
 import * as engine from './engine';
 import { HttpError, errorMessage, isHttpError, readObject, sendJson } from './http';
+import * as researcher from './researcher';
 import * as settings from './settings';
 import * as team from './team';
 
@@ -162,6 +164,10 @@ async function employeeRoute(
     sendJson(res, 201, await engine.sendChat(id, await readObject(req)));
     return;
   }
+  if (sub === 'routines' && subId && /^[a-z][a-z0-9_-]{1,31}$/.test(subId) && req.method === 'PATCH') {
+    sendJson(res, 200, await clock.updateRoutine(id, subId, await readObject(req)));
+    return;
+  }
   if (sub === 'chats' && subId && /^\d{1,15}$/.test(subId) && req.method === 'POST') {
     // Allow POST /api/employees/:id/chats/:chatId/retry via extra path segment handled below.
     throw new HttpError(404, 'Not found');
@@ -245,9 +251,37 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
     }
   }
   if (name === 'settings' && extra === undefined) return settingsRoute(req, res, id, sub);
+  if (name === 'research' && extra === undefined) {
+    if (id === 'ideas') {
+      if (!sub && req.method === 'POST') {
+        sendJson(res, 201, await researcher.addOwnerIdea(await readObject(req)));
+        return;
+      }
+      if (sub && /^\d{1,15}$/.test(sub) && !subId && req.method === 'DELETE') {
+        await researcher.deleteOwnerIdea(sub);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+    }
+    if (id && /^\d{1,15}$/.test(id) && sub === 'decide' && !subId && req.method === 'POST') {
+      sendJson(res, 200, await researcher.decideFinding(id, await readObject(req)));
+      return;
+    }
+  }
   if (name === 'employees') {
     if (sub === 'chats' && subId && /^\d{1,15}$/.test(subId) && extra === 'retry' && req.method === 'POST') {
       sendJson(res, 201, await engine.retryChat(id as string, subId));
+      return;
+    }
+    if (
+      sub === 'routines' &&
+      subId &&
+      /^[a-z][a-z0-9_-]{1,31}$/.test(subId) &&
+      extra === 'run' &&
+      req.method === 'POST'
+    ) {
+      const result = await clock.runNow(id as string, subId);
+      sendJson(res, result.status === 'queued' ? 201 : 200, result);
       return;
     }
     if (extra === undefined) return employeeRoute(req, res, id, sub, subId);
@@ -311,6 +345,7 @@ export async function start(): Promise<Server> {
   await new Promise<void>((resolve) => server.listen(config.port, config.bindHost, resolve));
   const address = server.address() as AddressInfo | null;
   console.log(`${config.brand.name} listening on ${config.bindHost}:${address ? address.port : config.port}`);
+  clock.start();
   if (config.secureCookies) backup.start();
   return server;
 }

@@ -129,6 +129,15 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
 .chat-layout{display:grid;grid-template-columns:280px minmax(0,1fr);gap:20px;align-items:start}
 .chat-layout>.card+.card{margin-top:0}
 .chat-poll-warn{padding:8px 12px;border-radius:10px;background:var(--warn-wash);color:var(--warn);font-size:13px;font-weight:500}
+.routine-alert{margin-top:8px;padding:10px 12px;border-radius:10px;background:var(--err-wash);color:var(--err);font-size:13px;line-height:18px;overflow-wrap:anywhere}
+.routine-alert--banner{margin-top:0;margin-bottom:16px}
+.row--routine{flex-wrap:wrap;align-items:center}
+.routine-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.day-picker{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.day-chip{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border:1px solid var(--line);border-radius:999px;background:var(--panel);font-weight:500;font-size:13px;cursor:pointer;margin:0}
+.day-chip input{width:auto;min-height:0;margin:0;padding:0}
+.brief-box{margin:0;padding:16px;border-radius:12px;border:1px solid var(--line);background:var(--panel);font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:60vh;overflow:auto}
+.drawer__actions{display:flex;flex-wrap:wrap;gap:8px;width:100%;justify-content:flex-end}
 .chat-sidebar{padding:18px}
 .chat-threads{list-style:none;margin-top:8px}
 .chat-threads>li{border-top:1px solid var(--line)}

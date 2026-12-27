@@ -166,6 +166,23 @@ async function main() {
     await snap('chat-failed-dark-1440.png', 1440, 900, '#employee/researcher/chats/failed', 'dark');
     await snap('chat-failed-phone-390.png', 390, 844, '#employee/researcher/chats/failed', 'light');
 
+    // Part 3: Routines tab, build report, drop report, and build brief (light, dark, phone).
+    await snap('routines-light-1440.png', 1440, 900, '#employee/researcher/routines', 'light');
+    await snap('routines-dark-1440.png', 1440, 900, '#employee/researcher/routines', 'dark');
+    await snap('routines-phone-390.png', 390, 844, '#employee/researcher/routines', 'light');
+
+    await snap('research-build-light-1440.png', 1440, 900, '#employee/researcher/waiting/build', 'light');
+    await snap('research-build-dark-1440.png', 1440, 900, '#employee/researcher/waiting/build', 'dark');
+    await snap('research-build-phone-390.png', 390, 844, '#employee/researcher/waiting/build', 'light');
+
+    await snap('research-drop-light-1440.png', 1440, 900, '#employee/researcher/waiting/drop', 'light');
+    await snap('research-drop-dark-1440.png', 1440, 900, '#employee/researcher/waiting/drop', 'dark');
+    await snap('research-drop-phone-390.png', 390, 844, '#employee/researcher/waiting/drop', 'light');
+
+    await snap('research-brief-light-1440.png', 1440, 900, '#employee/researcher/waiting/brief', 'light');
+    await snap('research-brief-dark-1440.png', 1440, 900, '#employee/researcher/waiting/brief', 'dark');
+    await snap('research-brief-phone-390.png', 390, 844, '#employee/researcher/waiting/brief', 'light');
+
     ws.close();
   } finally {
     chrome.kill('SIGTERM');

@@ -15,6 +15,7 @@ export interface RoutineSpec {
   about: string;
   days: DayCode[];
   time: string;
+  comingLater?: string;
 }
 
 export interface NoteLimit {

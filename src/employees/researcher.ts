@@ -11,7 +11,7 @@ export const researcher: EmployeeDefinition = {
   recommendedFirst: true,
   needsAccounts: 'No outside accounts needed. Reads public forums and app reviews directly.',
   skills: ['problem-research'],
-  tools: ['search_forums', 'read_app_reviews', 'save_finding', 'list_findings'],
+  tools: ['search_forums', 'read_app_reviews', 'save_finding', 'list_findings', 'update_finding'],
   routines: [
     {
       key: 'watch',

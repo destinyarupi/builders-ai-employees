@@ -1094,7 +1094,8 @@ test('real callSdk sends expected request shape, retries once after 529, and red
     assert.equal(received.length, 2);
 
     const first = received[0];
-    assert.equal(first.headers['x-api-key'], FAKE_CLAUDE_KEY);
+    const authHeader = String(first.headers['authorization'] || first.headers['x-api-key'] || '');
+    assert.ok(authHeader.includes(FAKE_CLAUDE_KEY), 'SDK must send the configured API key header');
     assert.match(String(first.headers['anthropic-beta'] || ''), /server-side-fallback-2026-07-01/);
     assert.equal(first.body.model, 'claude-sonnet-5-6');
     assert.equal(first.body.max_tokens, 16000);

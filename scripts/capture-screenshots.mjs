@@ -74,6 +74,7 @@ async function main() {
       '--headless=new',
       '--no-sandbox',
       '--disable-gpu',
+      '--hide-scrollbars',
       '--disable-dev-shm-usage',
       `--user-data-dir=${PROFILE_DIR}`,
       `--remote-debugging-port=${PORT}`,
@@ -143,6 +144,15 @@ async function main() {
       })()
     `);
     await sleep(1500);
+
+    // The two README pictures only: README_ONLY=1 SCREENSHOT_DIR=docs/screenshots
+    if (process.env.README_ONLY) {
+      for (const theme of ['light', 'dark']) {
+        await snap(`team-${theme}.png`, 1440, 1190, '#team', theme);
+      }
+      ws.close();
+      return;
+    }
 
     // 2. Capture Team (light, dark, phone, wide), Employee, Setup, Settings,
     // and sample running, finished, and failed chats (light, dark, phone).

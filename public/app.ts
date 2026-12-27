@@ -325,6 +325,57 @@
     return isSample ? el('span', { class: 'pill pill--sample' }, 'Sample') : null;
   }
 
+  // Crops any chosen image to a centered square and shrinks it under the 200 KB server limit.
+  function prepareSquareAvatar(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const objectUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const side = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height);
+          if (!side) {
+            reject(new Error('That picture could not be read.'));
+            return;
+          }
+          const sx = Math.floor(((img.naturalWidth || img.width) - side) / 2);
+          const sy = Math.floor(((img.naturalHeight || img.height) - side) / 2);
+          const attempts: Array<[number, number]> = [
+            [256, 0.85],
+            [256, 0.7],
+            [192, 0.65],
+            [160, 0.55],
+          ];
+          for (const [size, quality] of attempts) {
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              reject(new Error('Image resizing is unavailable in this browser.'));
+              return;
+            }
+            ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+            const dataUrl = canvas.toDataURL('image/jpeg', quality);
+            const base64 = dataUrl.split(',')[1] || '';
+            const byteLen = Math.floor((base64.length * 3) / 4);
+            if (byteLen <= 190 * 1024) {
+              resolve(dataUrl);
+              return;
+            }
+          }
+          reject(new Error('Could not shrink that picture under 200 KB.'));
+        } finally {
+          URL.revokeObjectURL(objectUrl);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('That file could not be opened as an image.'));
+      };
+      img.src = objectUrl;
+    });
+  }
+
   function openDrawer(title: string, bodyNodes: Child[], footNodes: Child[] = []): void {
     clear(drawer);
     const closeBtn = el('button', { type: 'button', class: 'btn btn--sm', onClick: () => drawer.close() }, 'Close');
@@ -360,6 +411,10 @@
       if (target === activeRoute) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
+    const currentNav = document.querySelector<HTMLAnchorElement>('.side nav a[aria-current="page"]');
+    if (currentNav && typeof currentNav.scrollIntoView === 'function') {
+      currentNav.scrollIntoView({ block: 'nearest', inline: 'center' });
+    }
   }
 
   function claudeQuietNotice(): HTMLElement {
@@ -386,8 +441,10 @@
         'span',
         undefined,
         `Showing ${count} clearly marked sample items so you can look around. Clear them anytime with `,
+        el('code', undefined, 'docker compose exec app npm run sample:clear'),
+        ' (or ',
         el('code', undefined, 'npm run sample:clear'),
-        '.',
+        ' when running Node directly).',
       ),
     );
   }
@@ -562,19 +619,27 @@
 
     async function saveAll(): Promise<void> {
       try {
-        await apiFetch<SettingsSnapshot>('/api/setup', {
+        const payloadBody: Record<string, unknown> = {
+          first_employee: draft.first_employee,
+          employee_names: draft.employee_names,
+          owner_profile: draft.owner_profile,
+          never_write: draft.never_write,
+          timezone: draft.timezone,
+          mark_done: true,
+        };
+        const trimmedLimit = draft.monthly_limit.trim();
+        if (trimmedLimit !== '') {
+          payloadBody.monthly_limit = trimmedLimit;
+        }
+        const saved = await apiFetch<SettingsSnapshot>('/api/setup', {
           method: 'POST',
-          body: {
-            first_employee: draft.first_employee,
-            employee_names: draft.employee_names,
-            owner_profile: draft.owner_profile,
-            never_write: draft.never_write,
-            timezone: draft.timezone,
-            monthly_limit: draft.monthly_limit === '' ? 20 : Number(draft.monthly_limit),
-            mark_done: true,
-          },
+          body: payloadBody,
         });
-        showToast('Workspace setup saved.');
+        showToast(
+          saved.general.monthly_limit === 0
+            ? 'Workspace setup saved. With a $0 limit, no Claude runs will start.'
+            : 'Workspace setup saved.',
+        );
         location.hash = '#team';
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Could not save setup.', true);
@@ -782,8 +847,9 @@
     const detail = await apiFetch<EmployeeDetail>(`/api/employees/${encodeURIComponent(id)}`);
     const questions = detail.setup_questions;
     const answers: Record<string, string> = { ...detail.setup_answers };
+    // Pre-fill suggestions only for questions never answered or skipped before.
     for (const q of questions) {
-      if (answers[q.key] === undefined && q.suggested) {
+      if (!Object.prototype.hasOwnProperty.call(answers, q.key) && q.suggested) {
         answers[q.key] = q.suggested;
       }
     }
@@ -1323,6 +1389,50 @@
           host.append(el('div', { class: 'card' }, el('h2', undefined, 'Drafts waiting on you'), dList));
         }
 
+        const wantedShots = detail.work_table === 'posts'
+          ? detail.extra_items.filter((s) => s.status === 'wanted')
+          : [];
+        if (wantedShots.length) {
+          const sList = el('ul', { class: 'rows' });
+          for (const shot of wantedShots) {
+            const title = String(shot.title || 'Photo or clip request');
+            const meta = [
+              String(shot.media || 'photo'),
+              shot.seconds ? `${String(shot.seconds)}s` : '',
+              shot.hold ? String(shot.hold) : '',
+            ].filter(Boolean).join(' · ');
+            sList.append(
+              el(
+                'li',
+                undefined,
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'row',
+                    onClick: () =>
+                      openDrawer(title, [
+                        el(
+                          'dl',
+                          { class: 'facts' },
+                          el('div', undefined, el('dt', undefined, 'Type'), el('dd', undefined, String(shot.media || 'photo'))),
+                          shot.seconds ? el('div', undefined, el('dt', undefined, 'Length'), el('dd', undefined, `${String(shot.seconds)} seconds`)) : null,
+                          shot.hold ? el('div', undefined, el('dt', undefined, 'Hold'), el('dd', undefined, String(shot.hold))) : null,
+                          el('div', undefined, el('dt', undefined, 'Status'), el('dd', undefined, String(shot.status || 'wanted'))),
+                        ),
+                        shot.notes ? el('h3', undefined, 'What to show') : null,
+                        shot.notes ? renderProse(String(shot.notes)) : null,
+                      ]),
+                  },
+                  el('div', { class: 'row__main' }, el('strong', undefined, title, samplePill(shot.is_sample)), el('span', { class: 'row__sub' }, meta)),
+                  el('div', { class: 'row__side' }, el('span', { class: 'pill pill--wait' }, 'wanted')),
+                ),
+              ),
+            );
+          }
+          host.append(el('div', { class: 'card' }, el('h2', undefined, 'Photo and clip requests'), sList));
+        }
+
         if (detail.work_table === 'research' && detail.work_items.length) {
           const rList = el('ul', { class: 'rows' });
           for (const item of detail.work_items) {
@@ -1381,7 +1491,55 @@
           host.append(el('div', { class: 'card' }, el('h2', undefined, titles[detail.work_table] || 'Items'), wList));
         }
 
-        if (!openQs.length && !waitingDrafts.length && !detail.work_items.length) {
+        const passedItems = (detail.work_table === 'jobs' || detail.work_table === 'outreach')
+          ? detail.extra_items
+          : [];
+        if (passedItems.length) {
+          const pList = el('ul', { class: 'rows' });
+          for (const item of passedItems) {
+            const heading = [item.company, item.title].filter(Boolean).map(String).join(' · ') || 'Passed item';
+            const reason = String(item.reason || '');
+            pList.append(
+              el(
+                'li',
+                undefined,
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'row',
+                    onClick: () => {
+                      const link = safeHttps(item.url);
+                      openDrawer(heading, [
+                        el(
+                          'dl',
+                          { class: 'facts' },
+                          item.company ? el('div', undefined, el('dt', undefined, 'Company'), el('dd', undefined, String(item.company))) : null,
+                          item.title ? el('div', undefined, el('dt', undefined, 'Role'), el('dd', undefined, String(item.title))) : null,
+                          link ? el('div', undefined, el('dt', undefined, 'Link'), el('dd', undefined, el('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, link))) : null,
+                        ),
+                        el('h3', undefined, 'Why it was passed'),
+                        renderProse(reason),
+                      ]);
+                    },
+                  },
+                  el('div', { class: 'row__main' }, el('strong', undefined, heading, samplePill(item.is_sample)), el('span', { class: 'row__sub' }, reason)),
+                  el('div', { class: 'row__side' }, fmtDate(String(item.created_at || ''))),
+                ),
+              ),
+            );
+          }
+          host.append(
+            el(
+              'details',
+              { class: 'card fold' },
+              el('summary', undefined, `Passed on (${passedItems.length})`),
+              pList,
+            ),
+          );
+        }
+
+        if (!openQs.length && !waitingDrafts.length && !wantedShots.length && !detail.work_items.length && !passedItems.length) {
           host.append(
             el(
               'div',
@@ -1572,7 +1730,11 @@
     // Card 1: Workspace answers
     const ownerNameInput = el('input', { id: 'set-owner-name', type: 'text', value: snap.general.owner_name, maxlength: '60' });
     const tzInput = el('input', { id: 'set-tz', type: 'text', value: snap.general.timezone });
-    const limitInput = el('input', { id: 'set-limit', type: 'number', min: '0', max: '10000', step: '1', value: String(snap.general.monthly_limit) });
+    const limitInput = el('input', { id: 'set-limit', type: 'number', min: '0', max: '10000', step: '0.01', required: true, value: String(snap.general.monthly_limit) });
+    const limitZeroHint = el('p', { class: 'field-hint error', hidden: snap.general.monthly_limit !== 0 }, 'At $0, no Claude runs will start until you raise this limit.');
+    limitInput.addEventListener('input', () => {
+      limitZeroHint.hidden = limitInput.value.trim() !== '0';
+    });
     const profileArea = el('textarea', { id: 'set-profile', rows: '4' });
     profileArea.value = snap.general.owner_profile;
     const neverArea = el('textarea', { id: 'set-never', rows: '3' });
@@ -1584,19 +1746,30 @@
         class: 'form-stack',
         onSubmit: async (ev) => {
           ev.preventDefault();
+          const rawLimit = limitInput.value.trim();
+          if (!rawLimit) {
+            showToast('Monthly limit cannot be empty. Enter a dollar amount from 0 to 10000.', true);
+            limitInput.focus();
+            return;
+          }
           try {
-            await apiFetch<SettingsSnapshot>('/api/settings', {
+            const saved = await apiFetch<SettingsSnapshot>('/api/settings', {
               method: 'PATCH',
               body: {
                 owner_name: ownerNameInput.value,
                 timezone: tzInput.value,
-                monthly_limit: Number(limitInput.value),
+                monthly_limit: rawLimit,
                 owner_profile: profileArea.value,
                 never_write: neverArea.value,
                 mark_done: true,
               },
             });
-            showToast('Workspace settings saved.');
+            limitZeroHint.hidden = saved.general.monthly_limit !== 0;
+            showToast(
+              saved.general.monthly_limit === 0
+                ? 'Workspace settings saved. With a $0 limit, no Claude runs will start.'
+                : 'Workspace settings saved.',
+            );
           } catch (err) {
             showToast(err instanceof Error ? err.message : 'Could not save settings.', true);
           }
@@ -1604,7 +1777,7 @@
       },
       el('div', undefined, el('label', { for: 'set-owner-name' }, 'Your name'), ownerNameInput),
       el('div', undefined, el('label', { for: 'set-tz' }, 'Time zone (IANA)'), tzInput, el('p', { class: 'field-hint' }, 'Routines run on this time zone (for example UTC, America/New_York, Europe/London).')),
-      el('div', undefined, el('label', { for: 'set-limit' }, 'Monthly AI limit (USD)'), limitInput, el('p', { class: 'field-hint' }, 'Checked before every call to Claude. Also set a hard limit in the Claude Console.')),
+      el('div', undefined, el('label', { for: 'set-limit' }, 'Monthly AI limit (USD)'), limitInput, el('p', { class: 'field-hint' }, 'Checked before every call to Claude. Also set a hard limit in the Claude Console.'), limitZeroHint),
       el('div', undefined, el('label', { for: 'set-profile' }, 'What you do, who it is for, and proof'), profileArea),
       el('div', undefined, el('label', { for: 'set-never' }, 'Never write list'), neverArea),
       el('div', undefined, el('button', { type: 'submit', class: 'btn btn--primary' }, 'Save workspace settings')),
@@ -1693,30 +1866,23 @@
       });
       const fileInput = el('input', {
         type: 'file',
-        accept: 'image/jpeg,image/png',
+        accept: 'image/jpeg,image/png,image/webp',
         class: 'visually-hidden',
         id: `avatar-file-${emp.id}`,
-        onChange: () => {
+        onChange: async () => {
           const file = fileInput.files?.[0];
           if (!file) return;
-          if (file.size > 200 * 1024) {
-            showToast('Picture must be 200 KB or smaller.', true);
-            return;
+          try {
+            const dataUrl = await prepareSquareAvatar(file);
+            await apiFetch(`/api/settings/avatar/${encodeURIComponent(emp.id)}`, {
+              method: 'PUT',
+              body: { data: dataUrl },
+            });
+            showToast('Picture updated.');
+            await renderSettings();
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Could not upload picture.', true);
           }
-          const reader = new FileReader();
-          reader.onload = async () => {
-            try {
-              await apiFetch(`/api/settings/avatar/${encodeURIComponent(emp.id)}`, {
-                method: 'PUT',
-                body: { data: String(reader.result || '') },
-              });
-              showToast('Picture updated.');
-              await renderSettings();
-            } catch (err) {
-              showToast(err instanceof Error ? err.message : 'Could not upload picture.', true);
-            }
-          };
-          reader.readAsDataURL(file);
         },
       });
 

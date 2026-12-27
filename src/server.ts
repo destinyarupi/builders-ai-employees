@@ -288,9 +288,9 @@ export async function start(): Promise<Server> {
     throw new Error('DATABASE_URL is not set: refusing to start without a database.');
   }
   const server = http.createServer((req, res) => { void handle(req, res); });
-  await new Promise<void>((resolve) => server.listen(config.port, resolve));
+  await new Promise<void>((resolve) => server.listen(config.port, config.bindHost, resolve));
   const address = server.address() as AddressInfo | null;
-  console.log(`${config.brand.name} listening on ${address ? address.port : config.port}`);
+  console.log(`${config.brand.name} listening on ${config.bindHost}:${address ? address.port : config.port}`);
   if (config.secureCookies) backup.start();
   return server;
 }

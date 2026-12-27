@@ -195,6 +195,30 @@ function cleanText(value: unknown, label: string, max: number): string {
   return trimmed;
 }
 
+function parseStrictMonthlyLimit(value: unknown): number {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0 || value > 10000) {
+      throw new HttpError(400, 'Monthly limit must be a dollar amount from 0 to 10000.');
+    }
+    return Math.round(value * 100) / 100;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      throw new HttpError(400, 'Monthly limit cannot be empty. Enter a dollar amount from 0 to 10000.');
+    }
+    if (!/^\d+(?:\.\d{1,2})?$/.test(trimmed)) {
+      throw new HttpError(400, 'Monthly limit must be a plain dollar number from 0 to 10000.');
+    }
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num < 0 || num > 10000) {
+      throw new HttpError(400, 'Monthly limit must be a dollar amount from 0 to 10000.');
+    }
+    return Math.round(num * 100) / 100;
+  }
+  throw new HttpError(400, 'Monthly limit must be a dollar amount from 0 to 10000.');
+}
+
 export async function saveGeneralSetup(body: Record<string, unknown>): Promise<SettingsSnapshot> {
   const updates: Array<[string, string | null]> = [];
 
@@ -220,12 +244,9 @@ export async function saveGeneralSetup(body: Record<string, unknown>): Promise<S
     }
     updates.push(['general.timezone', tz || null]);
   }
-  if (body.monthly_limit !== undefined && body.monthly_limit !== '') {
-    const num = Number(body.monthly_limit);
-    if (!Number.isFinite(num) || num < 0 || num > 10000) {
-      throw new HttpError(400, 'Monthly limit must be a dollar amount from 0 to 10000.');
-    }
-    updates.push(['general.monthly_limit', String(Math.round(num * 100) / 100)]);
+  if (body.monthly_limit !== undefined) {
+    const num = parseStrictMonthlyLimit(body.monthly_limit);
+    updates.push(['general.monthly_limit', String(num)]);
   }
   if (body.employee_names !== undefined) {
     if (!body.employee_names || typeof body.employee_names !== 'object' || Array.isArray(body.employee_names)) {
@@ -271,7 +292,8 @@ export async function saveEmployeeSetup(
     for (const [qKey, rawVal] of Object.entries(body.answers as Record<string, unknown>)) {
       if (!allowedKeys.has(qKey)) throw new HttpError(400, `Unknown setup question "${qKey}".`);
       const val = cleanText(rawVal, qKey, 4000);
-      updates.push([`emp.${emp.id}.q.${qKey}`, val || null]);
+      // Persist empty string so skipped questions stay skipped instead of refilling defaults.
+      updates.push([`emp.${emp.id}.q.${qKey}`, val]);
     }
   }
   if (markStarted) {

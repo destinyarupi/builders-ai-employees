@@ -120,6 +120,11 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
 .card h2{margin-bottom:12px}
 .card__head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
 .card__head h2{margin:0}
+.fold summary{cursor:pointer;font-size:16px;font-weight:500;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.fold summary::-webkit-details-marker{display:none}
+.fold summary::after{content:"+";font-size:18px;color:var(--ink-muted)}
+.fold[open] summary::after{content:"-"}
+.fold[open] summary{margin-bottom:12px}
 
 .emp-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;margin-bottom:20px}
 .emp-head__id{display:flex;align-items:center;gap:16px;min-width:0}

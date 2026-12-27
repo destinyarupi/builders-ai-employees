@@ -44,7 +44,7 @@ Planned modules across upcoming parts (keep the same shape):
 
 ## Adding a fifth employee
 
-One employee is one declarative object (`EmployeeDefinition`): `id`, `defaultTitle`, `shortRole`, `tagline`, `avatar`, `skills`, `tools`, `routines`, `setupQuestions`, `noteLimits`, `whatItBrings`, and `whatOwnerDoes`.
+One employee is one declarative object (`EmployeeDefinition`): `id`, `defaultTitle`, `shortRole`, `whatItBrings`, `whatOwnerDoes`, `avatar`, `needsAccounts`, `skills`, `tools`, `routines`, `setupQuestions`, and `noteLimits` (plus optional `recommendedFirst`, `workTable`, and `supportsOwnerUpdates`).
 
 Adding a fifth employee must take:
 1. One new file in `src/employees/`

@@ -66,18 +66,30 @@ Clear all sample data when you are ready to use the app for real (your own recor
 docker compose exec app npm run sample:clear
 ```
 
-## Hosting behind HTTPS
+## Hosting behind HTTPS and nightly backups
 
-By default, `compose.yaml` publishes port `3000` on `127.0.0.1` only. To reach the app over the internet, place it behind a reverse proxy with TLS (such as Caddy, Traefik, or Nginx) and set these in `.env`:
+By default, both direct Node runs (`BIND_HOST=127.0.0.1`) and `compose.yaml` bind to `127.0.0.1:3000` only. To reach the app over the internet, place it behind a reverse proxy with TLS (such as Caddy, Traefik, or Nginx) and set these in `.env`:
 
 ```env
 PUBLIC_URL=https://team.yourdomain.com
 SECURE_COOKIES=true
 ```
 
+When `SECURE_COOKIES=true`:
+
+- Session cookies carry the `Secure` flag (`__Host-bae`).
+- `X-Forwarded-For` is trusted for login rate limiting (when `false`, `X-Forwarded-For` is ignored so local installs cannot spoof IPs).
+- Nightly Postgres backups run automatically once every 24 hours whenever `DATA_DIR` is set (`/data/backups/YYYY-MM-DD.dump` in Docker). Each dump is checked with `pg_restore --list` and the last 30 days are kept.
+
+To restore a backup into an empty database with Docker Compose:
+
+```bash
+docker compose exec -T postgres pg_restore -U ai_employees -d ai_employees --clean --if-exists --no-owner < 2026-12-27.dump
+```
+
 ## Running with Node directly (without Docker)
 
-Requires Node 20+ and Postgres 17:
+Requires Node 20+ and Postgres 17. Listens on `127.0.0.1:3000` by default unless `BIND_HOST` or `PORT` is set:
 
 ```bash
 npm install

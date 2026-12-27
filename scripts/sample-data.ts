@@ -37,6 +37,16 @@ export async function clearSampleData(): Promise<{ removed: number }> {
   await db.migrate();
   let removed = 0;
   await db.transaction(async (client) => {
+    // Preserve any sample thread that now holds real chats so ON DELETE CASCADE never removes real work.
+    await client.query(
+      `UPDATE employee_threads
+       SET is_sample = false
+       WHERE is_sample = true
+         AND EXISTS (
+           SELECT 1 FROM employee_chats c
+           WHERE c.thread_id = employee_threads.id AND c.is_sample = false
+         )`,
+    );
     for (const table of SAMPLE_TABLES) {
       const res = await client.query(`DELETE FROM ${table} WHERE is_sample = true`);
       removed += res.rowCount || 0;

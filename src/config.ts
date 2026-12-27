@@ -7,6 +7,7 @@ function parseBool(value: string | undefined, fallback: boolean): boolean {
 }
 
 export interface AppConfig {
+  bindHost: string;
   port: number;
   databaseUrl: string;
   databaseCa: string;
@@ -27,6 +28,7 @@ export interface AppConfig {
 export function readConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const brand: BrandConfig = brandLoader.load(env.SETTINGS_FILE);
   return {
+    bindHost: (env.BIND_HOST || '127.0.0.1').trim() || '127.0.0.1',
     port: env.PORT !== undefined && env.PORT !== '' ? Number(env.PORT) : 3000,
     databaseUrl: env.DATABASE_URL || '',
     databaseCa: env.DATABASE_CA || '',
@@ -64,13 +66,41 @@ export function validateConfig(cfg: AppConfig = config): void {
   }
 }
 
+function databaseSecrets(databaseUrl: string): string[] {
+  const found: string[] = [];
+  if (!databaseUrl) return found;
+  found.push(databaseUrl);
+  try {
+    const parsed = new URL(databaseUrl);
+    if (parsed.password) {
+      found.push(parsed.password);
+      try {
+        const decoded = decodeURIComponent(parsed.password);
+        if (decoded && decoded !== parsed.password) found.push(decoded);
+      } catch {
+        // Leave raw password only if percent-encoding is malformed.
+      }
+    }
+  } catch {
+    // URL could not be parsed; full string is already in the list.
+  }
+  return found;
+}
+
 // Removes any configured secret from logs or error messages before output.
-export function redactSecrets(input: string, cfg: AppConfig = config): string {
+export function redactSecrets(input: string, cfg: AppConfig = config, extraSecrets: string[] = []): string {
   let out = String(input);
-  const secrets = [cfg.anthropicApiKey, cfg.gatewayKey, cfg.sessionSecret, cfg.password].filter(
-    (s) => s.length >= 6,
-  );
-  for (const secret of secrets) {
+  const candidates = [
+    cfg.anthropicApiKey,
+    cfg.gatewayKey,
+    cfg.sessionSecret,
+    cfg.password,
+    process.env.PGPASSWORD || '',
+    ...databaseSecrets(cfg.databaseUrl),
+    ...extraSecrets,
+  ];
+  const unique = Array.from(new Set(candidates.filter((s) => s.length >= 4))).sort((a, b) => b.length - a.length);
+  for (const secret of unique) {
     out = out.split(secret).join('[redacted]');
   }
   return out;

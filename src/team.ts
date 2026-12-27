@@ -212,7 +212,8 @@ export async function getOverview(): Promise<TeamOverview> {
     db.query<{ employee: string; cost: number }>(
       `SELECT employee, COALESCE(sum(cost), 0)::double precision AS cost
        FROM employee_chats
-       WHERE asked_at >= date_trunc('month', now() AT TIME ZONE $1) AT TIME ZONE $1
+       WHERE is_sample = false
+         AND asked_at >= date_trunc('month', now() AT TIME ZONE $1) AT TIME ZONE $1
        GROUP BY employee`,
       [tz],
     ),
@@ -309,7 +310,9 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
     db.query<{ cost: number }>(
       `SELECT COALESCE(sum(cost), 0)::double precision AS cost
        FROM employee_chats
-       WHERE employee = $1 AND asked_at >= date_trunc('month', now() AT TIME ZONE $2) AT TIME ZONE $2`,
+       WHERE employee = $1
+         AND is_sample = false
+         AND asked_at >= date_trunc('month', now() AT TIME ZONE $2) AT TIME ZONE $2`,
       [emp.id, tz],
     ),
   ]);

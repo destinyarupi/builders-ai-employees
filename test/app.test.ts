@@ -32,6 +32,8 @@ Object.assign(process.env, {
 import type * as ConfigMod from '../src/config';
 import type * as BrandMod from '../src/brand';
 import type * as DbMod from '../src/db';
+import type * as AuthMod from '../src/auth';
+import type * as BackupMod from '../src/backup';
 import type * as ServerMod from '../src/server';
 import type * as EmployeesMod from '../src/employees';
 import type * as SampleMod from '../scripts/sample-data';
@@ -39,6 +41,8 @@ import type * as SampleMod from '../scripts/sample-data';
 const configMod = require('../src/config') as typeof ConfigMod;
 const brand = require('../src/brand') as typeof BrandMod;
 const db = require('../src/db') as typeof DbMod;
+const authMod = require('../src/auth') as typeof AuthMod;
+const backupMod = require('../src/backup') as typeof BackupMod;
 const { start } = require('../src/server') as typeof ServerMod;
 const employees = require('../src/employees') as typeof EmployeesMod;
 const { loadSampleData, clearSampleData } = require('../scripts/sample-data') as typeof SampleMod;
@@ -201,9 +205,26 @@ test('workspace setup and starting an employee persist answers and keep routines
   assert.equal(before.data.employees[0].id, 'researcher');
   assert.ok(before.data.employees.every((e) => !e.started && e.routines_enabled === 0));
 
-  // Invalid timezone or monthly limit is rejected.
+  // Invalid timezone or monthly limit (empty, space, null, boolean, array, negative) is rejected.
   assert.equal((await call('/api/setup', { method: 'POST', body: { timezone: 'Mars/Olympus' } })).status, 400);
-  assert.equal((await call('/api/setup', { method: 'POST', body: { monthly_limit: -5 } })).status, 400);
+  for (const badLimit of ['', ' ', null, true, false, [], {}, -5, 'abc', '12.345', 10001]) {
+    assert.equal(
+      (await call('/api/setup', { method: 'POST', body: { monthly_limit: badLimit } })).status,
+      400,
+      `bad monthly_limit should fail: ${JSON.stringify(badLimit)}`,
+    );
+  }
+  // Verify rejected limits did not overwrite the $20 default.
+  const stillDefault = await call<{ general: { monthly_limit: number } }>('/api/settings');
+  assert.equal(stillDefault.data.general.monthly_limit, 20);
+
+  // Explicit 0 is allowed when typed on purpose.
+  const zeroRes = await call<{ general: { monthly_limit: number } }>('/api/settings', {
+    method: 'PATCH',
+    body: { monthly_limit: '0' },
+  });
+  assert.equal(zeroRes.status, 200);
+  assert.equal(zeroRes.data.general.monthly_limit, 0);
 
   const saved = await call<{ general: { setup_done: boolean; timezone: string; monthly_limit: number; owner_profile: string }; employees: Array<{ id: string; display_name: string }> }>(
     '/api/setup',
@@ -230,7 +251,7 @@ test('workspace setup and starting an employee persist answers and keep routines
     body: {
       answers: {
         audience: 'Small service businesses',
-        off_limits: 'Crypto and gambling',
+        off_limits: '',
       },
     },
   });
@@ -244,6 +265,9 @@ test('workspace setup and starting an employee persist answers and keep routines
   assert.equal(detail.status, 200);
   assert.equal(detail.data.started, true);
   assert.equal(detail.data.setup_answers.audience, 'Small service businesses');
+  // Skipped question must remain present as empty string so edit flow does not refill suggestion.
+  assert.equal(Object.prototype.hasOwnProperty.call(detail.data.setup_answers, 'off_limits'), true);
+  assert.equal(detail.data.setup_answers.off_limits, '');
   assert.ok(detail.data.routines.every((r) => !r.enabled && r.expected_cost_label === 'not measured yet'));
 });
 
@@ -336,15 +360,54 @@ test('sample data loads cleanly and clearing leaves real rows untouched', async 
   const loaded = await loadSampleData();
   assert.ok(loaded.added >= 15);
 
-  const teamWithSample = await call<{ sample_count: number; waiting_total: number }>('/api/team');
+  const teamWithSample = await call<{
+    sample_count: number;
+    waiting_total: number;
+    month_spend: number;
+    employees: Array<{ id: string; month_cost: number }>;
+  }>('/api/team');
   assert.ok(teamWithSample.data.sample_count > 0);
   assert.ok(teamWithSample.data.waiting_total >= 4);
+  // Sample chat costs must NEVER count toward real monthly spend.
+  assert.equal(teamWithSample.data.month_spend, 0);
+  assert.ok(teamWithSample.data.employees.every((e) => e.month_cost === 0));
+  const researcherWithSample = await call<{ month_cost: number; threads: Array<{ id: number; is_sample: boolean }> }>(
+    '/api/employees/researcher',
+  );
+  assert.equal(researcherWithSample.data.month_cost, 0);
+
+  // Add a real chat inside a sample thread to verify sample:clear promotes the thread
+  // and preserves the real chat instead of cascading its deletion.
+  const sampleThreadId = researcherWithSample.data.threads.find((t) => t.is_sample)?.id;
+  assert.ok(sampleThreadId, 'expected a sample thread to exist');
+  const realChatInsert = await db.query<{ id: number }>(
+    `INSERT INTO employee_chats (thread_id, employee, question, answer, status, cost, is_sample)
+     VALUES ($1, 'researcher', 'Real question inside sample thread', 'Real answer', 'done', 0.05, false)
+     RETURNING id`,
+    [sampleThreadId],
+  );
+  const realChatId = realChatInsert.rows[0].id;
 
   const cleared = await clearSampleData();
-  assert.ok(cleared.removed >= 15);
+  assert.ok(cleared.removed >= 14);
 
-  const teamAfter = await call<{ sample_count: number }>('/api/team');
+  const teamAfter = await call<{ sample_count: number; month_spend: number }>('/api/team');
   assert.equal(teamAfter.data.sample_count, 0);
+  assert.equal(teamAfter.data.month_spend, 0.05);
+
+  // Real chat and its promoted thread must both survive sample:clear.
+  const survivedChat = await db.query<{ id: number; thread_id: number }>(
+    'SELECT id, thread_id FROM employee_chats WHERE id = $1',
+    [realChatId],
+  );
+  assert.equal(survivedChat.rows.length, 1);
+  const promotedThread = await db.query<{ id: number; is_sample: boolean }>(
+    'SELECT id, is_sample FROM employee_threads WHERE id = $1',
+    [sampleThreadId],
+  );
+  assert.equal(promotedThread.rows.length, 1);
+  assert.equal(promotedThread.rows[0].is_sample, false);
+  await db.query('DELETE FROM employee_threads WHERE id = $1', [sampleThreadId]);
 
   // Verify real rows survived untouched.
   const researcherAfter = await call<{ notes: Array<{ id: number; body: string }> }>('/api/employees/researcher');
@@ -422,5 +485,78 @@ test('a test-only fifth employee works by adding one definition', async () => {
     assert.ok(detail.data.notes.some((n) => n.id === noteRes.data.id));
   } finally {
     employees.unregisterEmployee('qa_helper');
+  }
+});
+
+test('failing pg_dump never leaks database URL or password in logs or errors', async () => {
+  const rawPass = 'Db%40SecretPass9911';
+  const decodedPass = 'Db@SecretPass9911';
+  const dbUrl = `postgres://backup_user:${rawPass}@db.internal.example:5432/prod_db?sslmode=require`;
+
+  const parsed = backupMod.pgEnvFromUrl(dbUrl);
+  assert.equal(parsed.PGHOST, 'db.internal.example');
+  assert.equal(parsed.PGPORT, '5432');
+  assert.equal(parsed.PGUSER, 'backup_user');
+  assert.equal(parsed.PGPASSWORD, decodedPass);
+  assert.equal(parsed.PGDATABASE, 'prod_db');
+  assert.equal(parsed.PGSSLMODE, 'require');
+
+  // Create a fake failing pg_dump executable that prints its args and leaks PGPASSWORD on stderr.
+  const fakeBin = path.join(TEMP_DIR, 'fake-pg-dump.sh');
+  fs.writeFileSync(
+    fakeBin,
+    `#!/bin/sh\necho "args: $*" >&2\necho "fatal for $PGPASSWORD and ${dbUrl}" >&2\nexit 1\n`,
+    { mode: 0o755 },
+  );
+
+  const logs: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    logs.push(args.map(String).join(' '));
+  };
+  try {
+    await assert.rejects(
+      () => backupMod.backup({ databaseUrl: dbUrl, dataDir: TEMP_DIR, pgDumpBin: fakeBin }),
+      (err: Error) => {
+        assert.ok(!err.message.includes(rawPass), 'raw password leaked in thrown error');
+        assert.ok(!err.message.includes(decodedPass), 'decoded password leaked in thrown error');
+        assert.ok(!err.message.includes(dbUrl), 'database URL leaked in thrown error');
+        assert.ok(!err.message.includes('--dbname='), 'database URL must not be passed on CLI');
+        return true;
+      },
+    );
+    await backupMod.tick({ databaseUrl: dbUrl, dataDir: TEMP_DIR, pgDumpBin: fakeBin });
+  } finally {
+    console.error = origError;
+  }
+
+  const allLogs = logs.join('\n');
+  assert.ok(allLogs.includes('backup failed'), 'expected failure log line');
+  assert.ok(!allLogs.includes(rawPass), 'raw password leaked in console.error');
+  assert.ok(!allLogs.includes(decodedPass), 'decoded password leaked in console.error');
+  assert.ok(!allLogs.includes(dbUrl), 'database URL leaked in console.error');
+});
+
+test('login rate limit ignores spoofed x-forwarded-for when SECURE_COOKIES is false', async () => {
+  authMod.resetFailures();
+  try {
+    for (let i = 1; i <= 8; i++) {
+      const res = await call('/api/login', {
+        method: 'POST',
+        body: { password: 'wrong-password-' + i },
+        auth: false,
+        headers: { 'X-Forwarded-For': `203.0.113.${i}` },
+      });
+      assert.equal(res.status, 401);
+    }
+    const ninth = await call('/api/login', {
+      method: 'POST',
+      body: { password: 'wrong-password-9' },
+      auth: false,
+      headers: { 'X-Forwarded-For': '203.0.113.99' },
+    });
+    assert.equal(ninth.status, 429, 'spoofed X-Forwarded-For must not bypass login rate limit');
+  } finally {
+    authMod.resetFailures();
   }
 });

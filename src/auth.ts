@@ -111,10 +111,14 @@ export function resetFailures(): void {
 }
 
 function clientIp(req: IncomingMessage): string {
-  const raw = req.headers['x-forwarded-for'];
-  const header = Array.isArray(raw) ? raw.join(',') : raw || '';
-  const forwarded = (header.split(',').pop() || '').trim();
-  return forwarded || req.socket.remoteAddress || 'unknown';
+  // Only trust X-Forwarded-For behind an HTTPS reverse proxy (SECURE_COOKIES=true).
+  if (config.secureCookies) {
+    const raw = req.headers['x-forwarded-for'];
+    const header = Array.isArray(raw) ? raw.join(',') : raw || '';
+    const forwarded = (header.split(',').pop() || '').trim();
+    if (forwarded) return forwarded;
+  }
+  return req.socket.remoteAddress || 'unknown';
 }
 
 export function tooManyFailures(req: IncomingMessage): boolean {

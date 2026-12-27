@@ -10,7 +10,7 @@ RUN npm run build
 FROM node:22-alpine
 # pg_dump and pg_restore for optional nightly backups.
 RUN apk add --no-cache postgresql17-client
-ENV NODE_ENV=production DATA_DIR=/data
+ENV NODE_ENV=production DATA_DIR=/data BIND_HOST=0.0.0.0
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev

@@ -3,6 +3,7 @@
 // Zero npm dependencies: uses Node 22 built-in fetch and WebSocket.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const BASE_URL = process.env.SCREENSHOT_URL || 'http://127.0.0.1:3000';
@@ -10,6 +11,7 @@ const PASSWORD = process.env.DASHBOARD_PASSWORD || '';
 const OUT_DIR = process.env.SCREENSHOT_DIR || 'screenshots';
 const CHROME = process.env.CHROME_BIN || 'google-chrome';
 const PORT = 9223;
+const PROFILE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'bae-chrome-'));
 
 if (!PASSWORD) {
   console.error('DASHBOARD_PASSWORD is required');
@@ -22,8 +24,8 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-async function waitForDevTools() {
-  for (let i = 0; i < 40; i++) {
+async function waitForDevTools(stderrBuf) {
+  for (let i = 0; i < 120; i++) {
     try {
       const res = await fetch(`http://127.0.0.1:${PORT}/json/list`);
       if (res.ok) {
@@ -36,7 +38,7 @@ async function waitForDevTools() {
     }
     await sleep(250);
   }
-  throw new Error('Headless Chrome DevTools endpoint did not come up');
+  throw new Error(`Headless Chrome DevTools endpoint did not come up. stderr: ${stderrBuf.join('').slice(-500)}`);
 }
 
 class CdpClient {
@@ -65,6 +67,7 @@ class CdpClient {
 }
 
 async function main() {
+  const stderrBuf = [];
   const chrome = spawn(
     CHROME,
     [
@@ -72,15 +75,17 @@ async function main() {
       '--no-sandbox',
       '--disable-gpu',
       '--disable-dev-shm-usage',
+      `--user-data-dir=${PROFILE_DIR}`,
       `--remote-debugging-port=${PORT}`,
       '--window-size=1440,900',
       'about:blank',
     ],
-    { stdio: 'ignore' },
+    { stdio: ['ignore', 'ignore', 'pipe'] },
   );
+  chrome.stderr?.on('data', (chunk) => stderrBuf.push(String(chunk)));
 
   try {
-    const wsUrl = await waitForDevTools();
+    const wsUrl = await waitForDevTools(stderrBuf);
     const ws = new WebSocket(wsUrl);
     await new Promise((resolve, reject) => {
       ws.addEventListener('open', resolve, { once: true });
@@ -164,6 +169,7 @@ async function main() {
     ws.close();
   } finally {
     chrome.kill('SIGTERM');
+    fs.rmSync(PROFILE_DIR, { recursive: true, force: true });
   }
 }
 

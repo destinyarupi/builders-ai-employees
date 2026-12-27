@@ -149,6 +149,7 @@ test.after(async () => {
   claude.setTransport(null);
   await engine.waitForIdle();
   server.close();
+  server.closeAllConnections?.();
   if (db.pool) await db.pool.end();
   fs.rmSync(TEMP_DIR, { recursive: true, force: true });
 });
@@ -376,8 +377,8 @@ test('two chats queue sequentially while one chat and one job run together', asy
   let chat2StartedWhileChat1Active = false;
 
   claude.setTransport(async (req: ClaudeRequest) => {
-    const promptText = JSON.stringify(req.messages);
-    if (promptText.includes('FIRST_CHAT')) {
+    const latestPrompt = JSON.stringify(req.messages[req.messages.length - 1]);
+    if (latestPrompt.includes('FIRST_CHAT')) {
       chat1Working = true;
       await new Promise<void>((resolve) => {
         releaseChat1 = resolve;
@@ -385,11 +386,11 @@ test('two chats queue sequentially while one chat and one job run together', asy
       chat1Working = false;
       return { id: 'c1', model: req.model, stop_reason: 'end_turn', content: [{ type: 'text', text: 'Chat 1 done' }], usage: makeUsage() };
     }
-    if (promptText.includes('SECOND_CHAT')) {
+    if (latestPrompt.includes('SECOND_CHAT')) {
       if (chat1Working) chat2StartedWhileChat1Active = true;
       return { id: 'c2', model: req.model, stop_reason: 'end_turn', content: [{ type: 'text', text: 'Chat 2 done' }], usage: makeUsage() };
     }
-    if (promptText.includes('PARALLEL_JOB')) {
+    if (latestPrompt.includes('PARALLEL_JOB')) {
       if (chat1Working) job1WorkingWhileChat1Active = true;
       await new Promise<void>((resolve) => {
         releaseJob1 = resolve;

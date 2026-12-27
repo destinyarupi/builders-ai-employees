@@ -97,6 +97,7 @@ test.before(async () => {
 
 test.after(async () => {
   server.close();
+  server.closeAllConnections?.();
   if (db.pool) await db.pool.end();
   fs.rmSync(TEMP_DIR, { recursive: true, force: true });
 });

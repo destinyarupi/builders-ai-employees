@@ -37,7 +37,7 @@
 
 **Builder's AI Employees** is a self-hosted team of four AI employees that run on your own computer or server with your own Anthropic API key, prepare work on a schedule, and never send anything without your approval.
 
-I built this because running solo or in a small team always leaves the same recurring work half-done: researching what to build next, finding businesses to reach out to, checking open roles, and turning real work into posts. Most AI tools wait for you to open a chat window and type a prompt, or ask you to hand over send permissions you do not want to give. I wanted a small team that works on a clock in the background, checks its own proof on the server, and hands me drafts I can approve or throw away in a minute.
+I built this because I wanted AI employees that start on their own, show me where every fact came from, and stop before anything leaves my desk. Most AI tools wait until I open a chat and type, or they want permission to send in my name. This team works on a clock, checks its own proof, and leaves me drafts. I read them and say yes or no.
 
 > **Treat this repo as a starting point.** Everything in it is meant to be changed. Rename the employees, adjust their days, rules, and spending limits in Settings, edit their markdown playbooks in `staff/`, or add a fifth employee in one file. Jump to [Make it yours](#make-it-yours) for the exact files to edit.
 
@@ -102,7 +102,9 @@ The team page: what waits for you, who works next, and what the month has cost s
 | :-: | --- | --- |
 | 🗓️ | **Built-in clock** | Runs routines once a day in your time zone (including daylight-saving changes and a 3-hour catch-up window after restarts) and skips at zero cost when nothing is due. |
 | 💬 | **Chats & live steps** | Message any employee directly, watch plain-language progress steps while it works, ask a colleague (up to 3 times per run), or retry a failed run. |
-| 🔎 | **Server-enforced proof** | Every proof URL and quote in a Product Researcher finding must come from a page actually opened in that run, with two distinct people and a verified sign of willingness to pay. |
+| 🔎 | **Server-enforced proof** | A quote needs a page that was opened in that run, an email address needs a page that shows it (or you typed it), a resume needs lines you approved, and every fact in a post needs a source. |
+| ✅ | **Approval for one exact text** | You approve the words you see. If they change afterwards, the server asks again. Approved emails and posts go out once, through a webhook you own, or you copy and send them yourself. |
+| 🚪 | **Clear limits per employee** | Daily caps, a do-not-contact list, follow-ups that stop when somebody replies, and a server-side score for every job. |
 | 💸 | **Monthly spending cap** | Records tokens, web search fees, and cost after every Claude call, and stops runs before the next call once your monthly limit is reached. |
 | 🧠 | **Memory & shared log** | Per-employee notes (lessons, answers, watchlist items) with clear character and count limits, plus a shared log across the team. |
 | 🧭 | **Guided setup & sample data** | First sign-in walks you through workspace setup one screen at a time, and `sample:load` lets you inspect every screen before adding a Claude key. |
@@ -119,7 +121,7 @@ The team page: what waits for you, who works next, and what the month has cost s
   <img src="docs/logos/claude.svg" alt="Claude" title="Anthropic Claude API" height="36">
 </p>
 
-Runs on strict **TypeScript**, **Node 20+**, **Postgres 17**, and **Docker Compose**, using only two runtime dependencies (`pg` and `@anthropic-ai/sdk`) and the **Claude** API. Public research reads official Hacker News and Stack Exchange APIs directly from the server, and everything else goes through Claude's web search and fetch tools.
+Runs on strict **TypeScript**, **Node 20+**, **Postgres 17**, and **Docker Compose**, using only two runtime dependencies (`pg` and `@anthropic-ai/sdk`) and the **Claude** API. The server itself reads only official public APIs: Hacker News and Stack Exchange for problems, and public job feeds and company job pages (such as Greenhouse, Lever and Ashby) for open roles. Everything else goes through Claude's web search and fetch tools.
 
 <a name="quick-start"></a>
 
@@ -203,7 +205,17 @@ You pay Anthropic directly with your own `ANTHROPIC_API_KEY`. The server tracks 
 - **Web search fee:** `$10.00` per 1,000 searches (`$0.01` per search). Web fetch has no extra per-request fee beyond tokens.
 - **Unknown models:** counted at the highest rate in the pricing table (`$10` input / `$50` output per 1M) so spend is never undercounted.
 - **Monthly limit:** defaults to `$20.00` and is editable in Settings. The server checks it before every Claude call. Because a single in-flight call can finish slightly over the cap, set a hard spending limit in the Anthropic Claude Console as well.
-- **Cost per routine run:** one full weekly report by the Product Researcher cost **$0.31** on 27 December 2026 (12 Claude calls, 10 web searches). That is a single run, so treat it as an example. The other routines are **not measured yet.** Before you switch any routine on, the Routines tab displays an estimate from your own real completed runs (or "not measured yet" until you have one).
+- **What real runs cost:** measured on 27 December 2026, one run each, so treat them as examples and not as averages.
+
+| Work | Cost | What happened |
+| --- | --- | --- |
+| Product Researcher, one full report | **$0.31** | 12 Claude calls, 10 web searches |
+| Career Manager, one job search | **$0.17** | 7 job posts read and scored |
+| Career Manager, one application | **$0.22** | Resume, letter and form answers, 6 Claude calls. Reading the resume the first time was another $0.05 |
+| Social Media Manager, one post | **$0.15** | 3 Claude calls. One rewrite after a note was another $0.06 |
+| Client Outreach | Not measured yet | |
+
+Before you switch a routine on, the Routines tab shows an estimate from your own completed runs, or "not measured yet" until you have one.
 
 <a name="what-it-will-never-do"></a>
 
@@ -214,7 +226,7 @@ These are rules in server code, not polite lines in a prompt:
 - **Never send without you:** no employee has a tool that sends emails, publishes posts, pays money, or deletes outside records, and no setting adds one.
 - **Never submit job forms automatically:** Career Manager prepares materials for you to review and submit yourself.
 - **No invented numbers or tools on your resume:** [`src/claims.ts`](src/claims.ts) refuses a number or a known tool that is not in the resume lines you approved. It cannot judge every sentence, so still read what you send.
-- **Never scrape LinkedIn or sites that forbid automation:** server fetches are restricted by host allowlist to official public APIs (currently Hacker News and Stack Exchange).
+- **Never scrape LinkedIn or sites that forbid automation:** the server can only fetch from a fixed list of official public APIs. The list and the terms of each source are in [`docs/spec.md`](docs/spec.md).
 - **Never invent a proof link:** `save_finding` refuses any URL that was not actually opened during the current run, or any quote not found in that opened page's text.
 
 <a name="make-it-yours"></a>
@@ -228,7 +240,7 @@ Here is what you can change in the browser and what takes a small file edit:
 | Employee names, avatars, setup answers, spending limit, time zone | **Settings in the browser** | Stored in Postgres (no restart needed) |
 | Routine days, times, and on/off state | **Routines tab in the browser** | Stored in Postgres (no restart needed) |
 | App name, logo, accent colour, currency, Claude model IDs | **Setting file** | [`settings.json`](settings.json), [`public/logo.svg`](public/logo.svg) |
-| Standing rules and routine instructions | **Markdown files** | [`staff/everyone.md`](staff/everyone.md), [`staff/researcher.md`](staff/researcher.md), [`staff/routines/research.md`](staff/routines/research.md), [`staff/routines/watch.md`](staff/routines/watch.md) |
+| Standing rules and routine instructions | **Markdown files** | [`staff/everyone.md`](staff/everyone.md), `staff/<employee>.md`, [`staff/routines/`](staff/routines), [`staff/skills/`](staff/skills) |
 | Add a fifth employee | **One file + one line** | `src/employees/<id>.ts`, `staff/<id>.md`, [`src/employees/index.ts`](src/employees/index.ts) |
 
 ### 1. Names, pictures, days, times, and limits *(In the browser)*

@@ -309,6 +309,7 @@ dialog::backdrop{background:rgba(23,32,60,.3)}
   .emp-card__meta{grid-template-columns:minmax(0,1fr)}
   .name-row{grid-template-columns:minmax(0,1fr);gap:4px}
   .update-box{flex-direction:column;align-items:stretch}
+  .row--routine{flex-direction:column;align-items:stretch;gap:12px}
   input,select,textarea{font-size:16px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}

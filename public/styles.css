@@ -148,8 +148,10 @@ button.row:hover strong{color:var(--link)}
 
 .wizard{max-width:680px;margin:0 auto}
 .wizard__step{font-size:13px;color:var(--ink-muted);margin-bottom:8px;font-weight:500}
-.wizard__progress{height:4px;border-radius:999px;background:var(--surface);overflow:hidden;margin-bottom:24px}
-.wizard__bar{height:100%;background:var(--signal);transition:width .2s}
+.wizard__progress{display:block;width:100%;height:6px;margin-bottom:24px;border:0;border-radius:999px;background:var(--surface);overflow:hidden;appearance:none}
+.wizard__progress::-webkit-progress-bar{background:var(--surface);border-radius:999px}
+.wizard__progress::-webkit-progress-value{background:var(--signal);border-radius:999px;transition:width .2s}
+.wizard__progress::-moz-progress-bar{background:var(--signal);border-radius:999px}
 .wizard__q{font-size:22px;line-height:30px;font-weight:500;margin-bottom:14px}
 .wizard__suggest{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;padding:12px 14px;border-radius:12px;background:var(--surface);font-size:13px}
 .wizard__skip-note{margin-top:10px;font-size:13px;color:var(--ink-muted)}
@@ -173,7 +175,11 @@ button.row:hover strong{color:var(--link)}
 .avatar-edit{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 
 .update-box{display:flex;gap:10px;align-items:flex-end;margin-bottom:20px}
+.update-box__field{flex:1;min-width:0}
 .update-box textarea{min-height:56px}
+.card--spaced{margin-top:20px}
+.input--narrow{max-width:260px}
+.btn--file{margin:0;cursor:pointer}
 
 .switch{flex:none;appearance:none;width:44px;height:24px;min-height:0;padding:0;border:0;border-radius:12px;background:#a3a6ab;cursor:pointer;position:relative;transition:background-color .2s}
 .switch::after{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:transform .2s}
@@ -228,7 +234,7 @@ dialog::backdrop{background:rgba(23,32,60,.3)}
   .app{display:block;overflow-x:clip}
   .side{position:static;height:auto;flex-flow:row wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:12px 16px 0;border-right:0}
   .brand{padding:0;min-width:0}
-  .side nav{order:3;flex-direction:row;width:100%;overflow:auto hidden;gap:0;scrollbar-width:none}
+  .side nav{order:3;flex:0 0 100%;flex-direction:row;width:100%;overflow:auto hidden;gap:0;scrollbar-width:none;border-top:1px solid var(--line)}
   .side__employees{flex-direction:row;gap:0}
   .side nav a{padding:10px 12px 12px;white-space:nowrap;border-radius:0}
   .side__group,.side__foot{display:none}

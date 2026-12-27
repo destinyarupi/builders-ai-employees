@@ -584,7 +584,6 @@
     function drawStep(): void {
       clear(view);
       const q = questions[step];
-      const pct = Math.round(((step + 1) / questions.length) * 100);
       const wrap = el('section', { class: 'wizard' });
 
       wrap.append(
@@ -603,15 +602,17 @@
 
       if (!payload.claude_configured) wrap.append(claudeQuietNotice());
 
+      const progress = el('progress', { class: 'wizard__progress', max: String(questions.length), value: String(step + 1) });
       const card = el('div', { class: 'card' });
       card.append(
         el('div', { class: 'wizard__step' }, `Question ${step + 1} of ${questions.length}`),
-        el('div', { class: 'wizard__progress' }, el('div', { class: 'wizard__bar', style: `width:${pct}%` })),
+        progress,
         el('h2', { class: 'wizard__q' }, q.label),
       );
 
       if (q.inputType === 'employee_select') {
         const grid = el('div', { class: 'choice-grid' });
+        const roleHints = new Map((lastOverview?.employees || []).map((e) => [e.id, e.short_role]));
         for (const emp of payload.employees) {
           const pressed = draft.first_employee === emp.id;
           const btn = el(
@@ -630,7 +631,7 @@
               'div',
               undefined,
               el('strong', undefined, emp.display_name),
-              el('span', undefined, emp.id === 'researcher' ? 'Suggested first. Writes to nobody and needs no accounts.' : emp.default_title),
+              el('span', undefined, emp.id === 'researcher' ? 'Suggested first. Writes to nobody and needs no accounts.' : (roleHints.get(emp.id) || emp.default_title)),
             ),
           );
           grid.append(btn);
@@ -837,11 +838,11 @@
       }
 
       const q = questions[step];
-      const pct = Math.round(((step + 1) / questions.length) * 100);
+      const progress = el('progress', { class: 'wizard__progress', max: String(questions.length), value: String(step + 1) });
       const card = el('div', { class: 'card' });
       card.append(
         el('div', { class: 'wizard__step' }, `Question ${step + 1} of ${questions.length}`),
-        el('div', { class: 'wizard__progress' }, el('div', { class: 'wizard__bar', style: `width:${pct}%` })),
+        progress,
         el('h2', { class: 'wizard__q' }, q.label),
       );
 
@@ -1272,7 +1273,7 @@
               'div',
               { class: 'card' },
               el('h2', undefined, 'What I did'),
-              el('div', { class: 'update-box' }, el('div', { style: 'flex:1' }, el('label', { for: 'owner-did-input', class: 'visually-hidden' }, 'What I did'), input), addBtn),
+              el('div', { class: 'update-box' }, el('div', { class: 'update-box__field' }, el('label', { for: 'owner-did-input', class: 'visually-hidden' }, 'What I did'), input), addBtn),
             ),
           );
         }
@@ -1508,7 +1509,7 @@
             'div',
             undefined,
             el('h1', undefined, detail.display_name),
-            el('p', undefined, `${detail.default_title} · ${detail.short_role}`),
+            el('p', undefined, detail.display_name !== detail.default_title ? `${detail.default_title} · ${detail.short_role}` : detail.short_role),
           ),
         ),
         el(
@@ -1681,14 +1682,14 @@
     view.append(grid);
 
     // Employee customization section
-    const empCard = el('section', { class: 'card', style: 'margin-top:20px' }, el('h2', undefined, 'Employees'));
+    const empCard = el('section', { class: 'card card--spaced' }, el('h2', undefined, 'Employees'));
     for (const emp of snap.employees) {
       const nameInput = el('input', {
         id: `custom-name-${emp.id}`,
         type: 'text',
         value: emp.display_name,
         maxlength: '60',
-        style: 'max-width:260px',
+        class: 'input--narrow',
       });
       const fileInput = el('input', {
         type: 'file',
@@ -1760,7 +1761,7 @@
             'div',
             { class: 'head__actions' },
             fileInput,
-            el('label', { for: `avatar-file-${emp.id}`, class: 'btn btn--sm', style: 'margin:0;cursor:pointer' }, 'Upload picture'),
+            el('label', { for: `avatar-file-${emp.id}`, class: 'btn btn--sm btn--file' }, 'Upload picture'),
             emp.has_custom_avatar
               ? el(
                   'button',

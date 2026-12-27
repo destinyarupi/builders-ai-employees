@@ -169,7 +169,12 @@ async function main() {
     ws.close();
   } finally {
     chrome.kill('SIGTERM');
-    fs.rmSync(PROFILE_DIR, { recursive: true, force: true });
+    await sleep(300);
+    try {
+      fs.rmSync(PROFILE_DIR, { recursive: true, force: true });
+    } catch {
+      // Ignore transient Chrome profile lock on teardown.
+    }
   }
 }
 

@@ -508,6 +508,13 @@ test('restart recovery fails working runs keeping cost and starts queued runs', 
   assert.equal(resumedRow.answer, 'Queued run completed after restart.');
 
   // Try again button on failed run creates a fresh run and succeeds without losing failed run's cost.
+  installStrictFake((req) => ({
+    id: 'm_retried',
+    model: req.model,
+    stop_reason: 'end_turn',
+    content: [{ type: 'text', text: 'Retried run completed.' }],
+    usage: makeUsage(400, 100),
+  }));
   const retryRes = await call<{ id: number }>(`/api/employees/researcher/chats/${interrupted.id}/retry`, {
     method: 'POST',
     body: {},
@@ -582,14 +589,12 @@ test('colleague Q&A caps at 3 per run, colleague cannot ask further, and owner a
         usage: makeUsage(300, 100),
       };
     }
-    // Check that 4th colleague question returned is_error: true.
-    const lastMsg = req.messages[req.messages.length - 1];
-    const block = (lastMsg.content as Array<Record<string, unknown>>)[0];
-    assert.equal(block.is_error, true);
-    fourthError = String(block.content || '');
-
-    // Also test ask_owner tool while here.
     if (researcherStep === 5) {
+      // Step 5 receives the tool_result for the 4th colleague question, which must be is_error: true.
+      const lastMsg = req.messages[req.messages.length - 1];
+      const block = (lastMsg.content as Array<Record<string, unknown>>)[0];
+      assert.equal(block.is_error, true);
+      fourthError = String(block.content || '');
       return {
         id: 'm_res_5',
         model: req.model,

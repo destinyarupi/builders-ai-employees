@@ -18,6 +18,7 @@ function isoOffset(days: number, hour = 10): string {
 }
 
 const SAMPLE_TABLES = [
+  'research_ideas',
   'shots',
   'posts',
   'research',
@@ -64,13 +65,13 @@ export async function loadSampleData(): Promise<{ added: number }> {
   let added = 0;
 
   await db.transaction(async (client) => {
-    // 1. Product Researcher sample finding, thread, chat, watchlist note, and log
+    // 1. Product Researcher sample finding (build), sample drop, thread, chat, watchlist note, and log
     const resFinding = await client.query<{ id: number }>(
       `INSERT INTO research (
          title, who, problem, how_often, cost_to_them, example, case_against,
-         proof, pay_today, rivals, pricing, build_scope, build_stack, build_steps,
+         proof, pay_today, rivals, pricing, v1_days, monthly_cost, build_scope, build_stack, build_steps,
          build_by_owner, launch_where, launch_posts, verdict, verdict_why, status, notes, is_sample
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,true)
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,true)
        RETURNING id`,
       [
         'Shared invoice intake monitor for small bakeries',
@@ -81,22 +82,60 @@ export async function loadSampleData(): Promise<{ added: number }> {
         'Sample thread: a bakery owner described re-entering 18 cafe standing orders every Friday.',
         'Accounting suites could add simpler email parsing, and some owners resist changing morning habits.',
         JSON.stringify([
-          { url: 'https://forum.example.com/threads/bakery-order-sheets', quote: 'Sample post 1: we still copy cafe orders from email into spreadsheets before dawn.' },
-          { url: 'https://reviews.example.com/app/wholesale-helper', quote: 'Sample review 2: paying $89/month and it still misses PDF attachments.' },
+          {
+            url: 'https://forum.example.com/threads/bakery-order-sheets',
+            who: 'sample_baker_ops',
+            opened_at: isoOffset(-1, 8),
+            quote: 'Sample post 1: we still copy cafe orders from email into spreadsheets before dawn.',
+            note: 'Confirms daily manual order entry pain.',
+          },
+          {
+            url: 'https://reviews.example.com/app/wholesale-helper',
+            who: 'sample_cafe_owner',
+            opened_at: isoOffset(-1, 8),
+            proves_payment: true,
+            quote: 'Sample review 2: paying $89/month and it still misses PDF attachments.',
+            note: 'Confirms willingness to pay and incumbent gap.',
+          },
         ]),
         'Owners already pay $49 to $99/month for generic order portals that cafes refuse to log into.',
         'Generic B2B portals require buyers to create logins; spreadsheets break when formats change.',
         'Start at $29/month per bakery with a 14-day trial.',
-        'Version 1 watches one inbox, extracts order lines into a review queue, and exports one CSV for billing.',
-        'Node, Postgres, one mailbox webhook. Runs under $12/month on a single small server.',
+        10,
+        12,
+        'Version 1 watches one inbox, extracts order lines into a review queue, and exports one CSV for billing. Leaves out multi-location routing and ERP sync.',
+        'Node 22, Postgres 17, one mailbox webhook. Runs under $12/month on a single small server.',
         '- Day 1-3: inbox parser and order review screen\n- Day 4-6: one-click CSV export and discrepancy flags\n- Day 7-10: test with three sample order formats',
         'Talk to two local wholesale bakers to verify their CSV column format.',
         'Small food business forums and bakery trade newsletters.',
-        'Post 1: Why cafes ignore supplier portals. Post 2: Turning messy morning order emails into one clean sheet.',
+        'Post 1: Why cafes ignore supplier portals.\nPost 2: Turning messy morning order emails into one clean sheet.',
         'build',
         'Two opened sample sources, clear willingness to pay, buildable in 10 days under $20/month.',
         'new',
         'Clearly marked sample research report.',
+      ],
+    );
+    added++;
+
+    await client.query(
+      `INSERT INTO research (
+         title, who, problem, case_against, proof, verdict, verdict_why, status, notes, is_sample
+       ) VALUES ($1,$2,$3,$4,$5::jsonb,'drop',$6,'dropped',$7,true)`,
+      [
+        'Automated receipt scanner for solo freelancers',
+        'Solo freelancers tracking monthly expenses',
+        'Manual receipt entry before quarterly tax filings.',
+        'Every major accounting app already bundles receipt OCR for free, and switching costs are high.',
+        JSON.stringify([
+          {
+            url: 'https://forum.example.com/threads/receipt-ocr-complaints',
+            who: 'sample_freelancer',
+            opened_at: isoOffset(-2, 8),
+            quote: 'Sample post: my accounting app already scans receipts, I just wish it were faster.',
+          },
+        ]),
+        'Dropped: bundled free inside existing accounting suites with weak standalone willingness to pay.',
+        'Clearly marked sample dropped idea.',
       ],
     );
     added++;

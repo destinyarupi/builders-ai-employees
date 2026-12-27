@@ -1,11 +1,14 @@
 // Read models for the Team page and each employee's five tabs
 // (Chats, Waiting on you, Routines, Memory, Activity), plus owner notes,
 // question answers, and Social Media Manager "What I did" updates.
+import * as clock from './clock';
 import * as db from './db';
 import * as engine from './engine';
 import { getEmployee, listEmployees } from './employees';
 import type { DayCode, EmployeeDefinition } from './employees';
 import { HttpError } from './http';
+import { parseOwnerResearchLimits } from './proof';
+import * as researcher from './researcher';
 import * as settings from './settings';
 
 const DAY_INDEX: Record<DayCode, number> = {
@@ -37,6 +40,10 @@ interface RoutineRow {
   last_run_on: string | null;
   last_run_at: string | null;
   last_status: string | null;
+  last_error: string | null;
+  last_summary: string | null;
+  last_cost: number | null;
+  last_chat_id: number | null;
   avg_cost: number | null;
   measured_runs: number;
 }
@@ -49,12 +56,19 @@ export interface RoutineView {
   days: string[];
   days_label: string;
   run_time: string;
+  next_run_label: string;
   last_run_on: string | null;
   last_run_at: string | null;
   last_status: string | null;
+  last_error: string | null;
+  last_summary: string | null;
+  last_cost: number | null;
+  last_chat_id: number | null;
   avg_cost: number | null;
   measured_runs: number;
   expected_cost_label: string;
+  coming_later: string | null;
+  running: boolean;
 }
 
 export interface TeamCard {
@@ -71,6 +85,7 @@ export interface TeamCard {
   waiting_count: number;
   last_did: { body: string; at: string; is_sample: boolean } | null;
   next_routine: { name: string; label: string; enabled: boolean } | null;
+  failed_routine: { key: string; name: string; error: string; at: string | null } | null;
   month_cost: number;
   routines_enabled: number;
   routines_total: number;
@@ -100,6 +115,7 @@ function formatDays(days: string[]): string {
 
 function expectedCostLabel(avg: number | null, measured: number): string {
   if (measured > 0 && avg !== null && Number.isFinite(avg)) {
+    if (avg > 0 && avg < 0.01) return 'under $0.01';
     return `about $${avg.toFixed(2)}`;
   }
   return 'not measured yet';
@@ -134,7 +150,12 @@ function minutesUntilRoutine(days: string[], runTime: string, now: { day: number
   return best;
 }
 
-function buildRoutineViews(emp: EmployeeDefinition, rows: RoutineRow[]): RoutineView[] {
+function buildRoutineViews(
+  emp: EmployeeDefinition,
+  rows: RoutineRow[],
+  tz: string,
+  activeRoutineKeys: Set<string> = new Set(),
+): RoutineView[] {
   const byKey = new Map(rows.map((r) => [r.routine_key, r]));
   return emp.routines.map((spec) => {
     const row = byKey.get(spec.key);
@@ -142,20 +163,28 @@ function buildRoutineViews(emp: EmployeeDefinition, rows: RoutineRow[]): Routine
     const runTime = row ? row.run_time : spec.time;
     const avg = row ? row.avg_cost : null;
     const measured = row ? row.measured_runs : 0;
+    const comingLater = spec.comingLater || null;
     return {
       key: spec.key,
       name: spec.name,
       about: spec.about,
-      enabled: row ? row.enabled : false,
+      enabled: comingLater ? false : Boolean(row?.enabled),
       days,
       days_label: formatDays(days),
       run_time: runTime,
+      next_run_label: clock.formatNextRunLabel(days, runTime, tz),
       last_run_on: row ? row.last_run_on : null,
       last_run_at: row ? row.last_run_at : null,
       last_status: row ? row.last_status : null,
+      last_error: row ? row.last_error : null,
+      last_summary: row ? row.last_summary : null,
+      last_cost: row ? row.last_cost : null,
+      last_chat_id: row ? row.last_chat_id : null,
       avg_cost: avg,
       measured_runs: measured,
       expected_cost_label: expectedCostLabel(avg, measured),
+      coming_later: comingLater,
+      running: activeRoutineKeys.has(spec.key),
     };
   });
 }
@@ -251,7 +280,8 @@ export async function getOverview(): Promise<TeamOverview> {
 
   const cards: TeamCard[] = listEmployees().map((emp) => {
     const profile = profileMap.get(emp.id);
-    const rViews = buildRoutineViews(emp, routinesByEmp.get(emp.id) || []);
+    const rViews = buildRoutineViews(emp, routinesByEmp.get(emp.id) || [], tz);
+    const failed = rViews.find((r) => r.last_status === 'failed') || null;
     let waiting = (draftMap.get(emp.id) || 0) + (questionMap.get(emp.id) || 0);
     if (emp.workTable === 'research') waiting += newResearch;
     if (emp.workTable === 'posts') waiting += wantedShots;
@@ -272,6 +302,14 @@ export async function getOverview(): Promise<TeamOverview> {
       waiting_count: waiting,
       last_did: logMap.get(emp.id) || null,
       next_routine: pickNextRoutine(rViews, tz),
+      failed_routine: failed
+        ? {
+            key: failed.key,
+            name: failed.name,
+            error: failed.last_error || 'Last scheduled run failed.',
+            at: failed.last_run_at,
+          }
+        : null,
       month_cost: cost,
       routines_enabled: rViews.filter((r) => r.enabled).length,
       routines_total: rViews.length,
@@ -300,7 +338,7 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
   const profile = snap.employees.find((p) => p.id === emp.id);
   const tz = snap.general.timezone;
 
-  const [threads, chats, drafts, questions, routines, notes, logs, monthCostRow] = await Promise.all([
+  const [threads, chats, drafts, questions, routines, notes, logs, monthCostRow, activeRoutines] = await Promise.all([
     db.query(
       `SELECT t.*,
               latest.status AS latest_status,
@@ -337,12 +375,20 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
          AND asked_at >= date_trunc('month', now() AT TIME ZONE $2) AT TIME ZONE $2`,
       [emp.id, tz],
     ),
+    db.query<{ routine_key: string }>(
+      "SELECT routine_key FROM employee_chats WHERE employee = $1 AND routine_key IS NOT NULL AND is_sample = false AND status IN ('queued', 'working')",
+      [emp.id],
+    ),
   ]);
+
+  const activeRoutineKeys = new Set(activeRoutines.rows.map((r) => r.routine_key));
 
   let workItems: unknown[] = [];
   let extraItems: unknown[] = [];
   if (emp.workTable === 'research') {
-    workItems = (await db.query('SELECT * FROM research ORDER BY updated_at DESC LIMIT 40')).rows;
+    const resRows = (await db.query<Record<string, unknown>>('SELECT * FROM research ORDER BY updated_at DESC LIMIT 40')).rows;
+    workItems = resRows.map((r) => ({ ...r, build_brief: researcher.formatBuildBrief(r) }));
+    extraItems = await researcher.listOwnerIdeas();
   } else if (emp.workTable === 'outreach') {
     workItems = (await db.query('SELECT * FROM outreach ORDER BY updated_at DESC LIMIT 40')).rows;
     extraItems = (await db.query("SELECT * FROM passed_on WHERE employee = $1 ORDER BY created_at DESC LIMIT 40", [emp.id])).rows;
@@ -373,6 +419,19 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
     monthly_limit: snap.general.monthly_limit,
     setup_questions: emp.setupQuestions,
     setup_answers: profile?.answers || {},
+    ...(emp.workTable === 'research'
+      ? (() => {
+          const parsed = parseOwnerResearchLimits(profile?.answers || {});
+          return {
+            research_limits: {
+              max_v1_days: parsed.maxV1Days,
+              max_monthly_cost: parsed.maxMonthlyCost,
+              used_default_time: parsed.usedDefaultTime,
+              used_default_cost: parsed.usedDefaultCost,
+            },
+          };
+        })()
+      : {}),
     note_limits: emp.noteLimits,
     threads: threads.rows,
     chats: chats.rows.map((c) => ({
@@ -381,7 +440,7 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
     })),
     drafts: drafts.rows,
     questions: questions.rows,
-    routines: buildRoutineViews(emp, routines.rows),
+    routines: buildRoutineViews(emp, routines.rows, tz, activeRoutineKeys),
     notes: notes.rows,
     activity: logs.rows,
     work_items: workItems,

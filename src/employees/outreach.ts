@@ -18,6 +18,7 @@ export const outreach: EmployeeDefinition = {
       about: 'Finds up to five companies with a fresh, dated reason to write and drafts the first email.',
       days: ['tue', 'thu'],
       time: '08:00',
+      comingLater: 'Comes in a later part (Part 4: Client Outreach).',
     },
     {
       key: 'followups',
@@ -25,6 +26,7 @@ export const outreach: EmployeeDefinition = {
       about: 'Checks for replies first, then writes due follow-ups. Skips at zero cost when none are due.',
       days: ['mon', 'tue', 'wed', 'thu', 'fri'],
       time: '09:00',
+      comingLater: 'Comes in a later part (Part 4: Client Outreach).',
     },
     {
       key: 'scoreboard',
@@ -32,6 +34,7 @@ export const outreach: EmployeeDefinition = {
       about: 'Counts sent messages, replies, calls, and leads, and suggests one adjustment for next week.',
       days: ['fri'],
       time: '15:00',
+      comingLater: 'Comes in a later part (Part 4: Client Outreach).',
     },
   ],
   noteLimits: {

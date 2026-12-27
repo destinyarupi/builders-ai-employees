@@ -2,6 +2,15 @@ name: Live Claude check (manual only)
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Check mode: engine (chat + cache) or research (one real Product Researcher report)'
+        required: true
+        default: engine
+        type: choice
+        options:
+          - engine
+          - research
 
 permissions:
   contents: read
@@ -32,4 +41,5 @@ jobs:
           DASHBOARD_PASSWORD: live-check-temp-password-1234
           SESSION_SECRET: live-check-temp-session-secret-0123456789abcdef
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          LIVE_CHECK_MODE: ${{ inputs.mode }}
         run: node dist/scripts/live-check.js

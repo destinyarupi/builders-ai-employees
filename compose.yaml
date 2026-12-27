@@ -30,6 +30,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GATEWAY_URL: ${GATEWAY_URL:-}
       GATEWAY_KEY: ${GATEWAY_KEY:-}
+      GATEWAY_POSTS: ${GATEWAY_POSTS:-}
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:3000}
       SECURE_COOKIES: ${SECURE_COOKIES:-false}
       DATA_DIR: /data

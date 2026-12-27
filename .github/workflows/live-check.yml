@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'engine (chat + cache), research (one Product Researcher report) or career (one job search)'
+        description: 'engine (chat + cache), research (one Product Researcher report) career (one job search) or writing (one application and one post)'
         required: true
         default: engine
         type: choice
@@ -12,6 +12,7 @@ on:
           - engine
           - research
           - career
+          - writing
 
 permissions:
   contents: read

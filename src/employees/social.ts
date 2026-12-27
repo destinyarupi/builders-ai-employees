@@ -10,7 +10,7 @@ export const social: EmployeeDefinition = {
   avatar: '/avatars/social.webp',
   needsAccounts: 'Works with Copy and "I sent it" right away. Paste writing samples to build your voice file, and connect an optional gateway to publish.',
   skills: ['ideas', 'post', 'voice'],
-  tools: ['read_updates', 'save_post', 'save_shot', 'save_trend', 'compare_edits'],
+  tools: ['read_updates', 'save_idea', 'save_post', 'save_shot', 'save_trend', 'compare_edits'],
   routines: [
     {
       key: 'trends',
@@ -18,23 +18,20 @@ export const social: EmployeeDefinition = {
       about: 'Uses web search around your topics to surface rising discussions and draft angles.',
       days: ['mon'],
       time: '05:30',
-      comingLater: 'Comes in a later part (Part 6: Social Media Manager).',
     },
     {
       key: 'personal',
       name: 'Write your next personal post',
-      about: 'Turns your recent updates and shared log notes into a personal draft planned for 14:00 next day.',
+      about: 'Turns your recent updates and shared log notes into a personal draft planned for 14:00 the next day.',
       days: ['sun', 'tue', 'thu'],
       time: '06:30',
-      comingLater: 'Comes in a later part (Part 6: Social Media Manager).',
     },
     {
       key: 'company',
       name: 'Write your next company post',
-      about: 'Writes a company post draft from real work, launches, or industry news planned for 14:00 next day.',
+      about: 'Writes a company post draft from real work, launches, or industry news planned for 14:00 the next day.',
       days: ['mon', 'wed'],
       time: '06:30',
-      comingLater: 'Comes in a later part (Part 6: Social Media Manager).',
     },
     {
       key: 'review',
@@ -42,7 +39,6 @@ export const social: EmployeeDefinition = {
       about: 'Compares drafts against your final edits to save voice lessons and review the last 30 days.',
       days: ['fri'],
       time: '16:00',
-      comingLater: 'Comes in a later part (Part 6: Social Media Manager).',
     },
   ],
   noteLimits: {

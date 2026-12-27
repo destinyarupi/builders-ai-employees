@@ -352,3 +352,9 @@ dialog::backdrop{background:rgba(23,32,60,.3)}
 .score-list strong{font-weight:500}
 .score{flex:none;white-space:nowrap}
 .drawer details>summary{cursor:pointer;font-weight:500;margin-bottom:10px}
+.trends{display:grid;gap:12px;margin-top:14px}
+.trend{min-width:0;padding:16px;border:1px solid var(--line);border-radius:14px;display:grid;gap:8px;overflow-wrap:anywhere}
+.trend p{margin:0}
+.trend__head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.trend .head__actions{align-items:center}
+.card+.notice{margin-top:20px}

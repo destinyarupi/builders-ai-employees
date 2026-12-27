@@ -17,6 +17,8 @@ export interface AppConfig {
   anthropicApiKey: string;
   gatewayUrl: string;
   gatewayKey: string;
+  // Platforms the gateway may publish to. Empty: every post is copied by hand.
+  gatewayPosts: string[];
   publicUrl: string;
   timezone: string;
   secureCookies: boolean;
@@ -39,6 +41,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     anthropicApiKey: (env.ANTHROPIC_API_KEY || '').trim(),
     gatewayUrl: (env.GATEWAY_URL || '').trim(),
     gatewayKey: (env.GATEWAY_KEY || '').trim(),
+    gatewayPosts: (env.GATEWAY_POSTS || '').split(/[\s,]+/).filter(Boolean),
     publicUrl: (env.PUBLIC_URL || 'http://localhost:3000').replace(/\/$/, ''),
     timezone: env.APP_TIMEZONE || brand.timezone,
     secureCookies: parseBool(env.SECURE_COOKIES, false),

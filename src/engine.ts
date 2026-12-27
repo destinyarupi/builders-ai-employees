@@ -16,6 +16,7 @@ import { buildOutreachTools } from './outreach';
 import { ProofTracker } from './proof';
 import { buildResearcherTools, releaseClaimedOwnerIdea } from './researcher';
 import * as settings from './settings';
+import { buildSocialTools } from './social';
 import * as spend from './spend';
 import type { UsageMap } from './spend';
 
@@ -550,7 +551,10 @@ function buildToolsFor(emp: EmployeeDefinition, mayAskColleague: boolean): Recor
   // Register role-specific tools declared on the employee definition.
   // Two employees may each have their own tool with the same name, so the lists stay apart.
   const roleRegistry =
-    emp.workTable === 'jobs' ? buildCareerTools() : emp.workTable === 'outreach' ? buildOutreachTools() : buildResearcherTools();
+    emp.workTable === 'jobs' ? buildCareerTools()
+    : emp.workTable === 'outreach' ? buildOutreachTools()
+    : emp.workTable === 'posts' ? buildSocialTools()
+    : buildResearcherTools();
   for (const toolName of emp.tools) {
     const handler = roleRegistry[toolName];
     if (!handler) continue;

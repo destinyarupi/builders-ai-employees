@@ -1,6 +1,6 @@
 # The sending gateway
 
-The app never signs in to your mailbox. When you press **Approve and send**, it calls one web address that you control, and that address sends the email. You can use the ready n8n workflow in this folder, or build your own with any tool that can receive a web request.
+The app never signs in to your mailbox. When you press **Approve and send**, it calls one web address that you control, and that address sends the email. Approved posts can take the same road. You can use the ready n8n workflow in this folder, or build your own with any tool that can receive a web request.
 
 No gateway? Everything still works. You copy the text, send it yourself, and press "I sent it".
 
@@ -118,4 +118,36 @@ If the mailbox cannot be read, follow-ups wait and the page tells you why.
 
 ## Posts
 
-Sending approved posts through the gateway (`post.publish`) comes with the Social Media Manager in a later part. The app does not call it yet, so a gateway should refuse it.
+The ready n8n workflow sends email only. It refuses posts, and that is fine: you copy a post and publish it yourself.
+
+If your own gateway can publish, name the accounts it knows in `.env` and restart:
+
+```bash
+GATEWAY_POSTS=linkedin_personal,x_personal
+```
+
+The names are `linkedin_personal`, `linkedin_company`, `x_personal`, `x`, `threads`, `newsletter` and `website`. Instagram is not possible, because it needs a picture and the app sends text only.
+
+Approve a post and it goes out at its planned time, within a minute or so. Until then you can take it back. If the app was off at that time, it still goes out when it starts again within 12 hours. Later than that, it comes back to you for a new time.
+
+```json
+{
+  "action": "post.publish",
+  "version": 1,
+  "idempotency_key": "9b1f7a52-0a0f-4f0e-8a45-2f7d8d1c6e11",
+  "platform": "linkedin_personal",
+  "title": "Three questions",
+  "text": "The full text, exactly as you approved it."
+}
+```
+
+- `title` is only a name for your list. Print it for a `newsletter` or a `website`, and leave it out everywhere else.
+- The four rules above count here too: check the key, never publish the same `idempotency_key` twice, change nothing, and say yes only with proof.
+
+The answer is the same as for an email. `message_id` is the id of the post, and `url` is the link to it if you have one:
+
+```json
+{"ok": true, "message_id": "urn:li:share:7000000000000000000", "url": "https://www.linkedin.com/feed/update/urn:li:share:7000000000000000000"}
+```
+
+When nobody knows if a post is out, look at the account itself, then press **It is out** or **It is not out**.

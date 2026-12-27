@@ -91,7 +91,7 @@ export async function backup(options: BackupOptions = {}): Promise<string> {
       { env: { ...process.env, ...pgEnv }, timeout: 10 * 60 * 1000 },
     );
     const { stdout } = await run(pgRestoreBin, ['--list', partial]);
-    for (const table of ['settings', 'employee_drafts', 'employee_routines', 'research', 'outreach', 'jobs', 'resumes', 'resume_lines', 'job_resumes', 'posts']) {
+    for (const table of ['settings', 'employee_drafts', 'employee_routines', 'research', 'outreach', 'jobs', 'resumes', 'resume_lines', 'job_resumes', 'posts', 'shots', 'trends']) {
       if (!stdout.includes(`TABLE DATA public ${table}`)) {
         throw new Error(`the backup is missing the ${table} table`);
       }

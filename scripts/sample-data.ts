@@ -106,12 +106,54 @@ export async function loadSampleData(): Promise<{ added: number }> {
        VALUES ('researcher', 'Friday report: Wholesale order monitor', 'routine', true) RETURNING id`,
     );
     await client.query(
-      `INSERT INTO employee_chats (thread_id, employee, routine_key, question, answer, status, cost, is_sample, asked_at, finished_at)
-       VALUES ($1, 'researcher', 'research', 'Run weekly product research report', $2, 'done', 0.14, true, $3, $3)`,
+      `INSERT INTO employee_chats (thread_id, employee, routine_key, question, answer, status, steps, cost, is_sample, asked_at, finished_at)
+       VALUES ($1, 'researcher', 'research', 'Run weekly product research report', $2, 'done', $3::jsonb, 0.14, true, $4, $4)`,
       [
         rThread.rows[0].id,
         `Saved finding #${resFinding.rows[0].id}: Shared invoice intake monitor for small bakeries (verdict: build). Every proof link was opened during this sample run.`,
+        JSON.stringify([
+          { label: 'Thinking', at: isoOffset(-1, 8) },
+          { label: 'Searching the web for "wholesale bakery order spreadsheets"', at: isoOffset(-1, 8) },
+          { label: 'Reading forum.example.com/threads/bakery-order-sheets', at: isoOffset(-1, 8) },
+          { label: 'Switching to deep work', at: isoOffset(-1, 8) },
+        ]),
         isoOffset(-1, 8),
+      ],
+    );
+    // Sample failed chat so owners and screenshots can see error handling + Try again.
+    const rFailedThread = await client.query<{ id: number }>(
+      `INSERT INTO employee_threads (employee, title, kind, is_sample)
+       VALUES ('researcher', 'Compare pricing of B2B order portals', 'chat', true) RETURNING id`,
+    );
+    await client.query(
+      `INSERT INTO employee_chats (thread_id, employee, question, answer, status, steps, cost, error, is_sample, asked_at, finished_at)
+       VALUES ($1, 'researcher', 'Compare pricing tiers of three wholesale bakery order portals.', NULL, 'failed', $2::jsonb, 0.04, $3, true, $4, $4)`,
+      [
+        rFailedThread.rows[0].id,
+        JSON.stringify([
+          { label: 'Thinking', at: isoOffset(0, 9) },
+          { label: 'Searching the web for "wholesale bakery order portal pricing"', at: isoOffset(0, 9) },
+        ]),
+        'Monthly AI spending limit of $20.00 reached ($20.00 spent this month). Raise it in Settings or wait until next month.',
+        isoOffset(0, 9),
+      ],
+    );
+    // Sample running chat preview (uses routine_key so it never blocks a real chat in the chat lane).
+    const rRunningThread = await client.query<{ id: number }>(
+      `INSERT INTO employee_threads (employee, title, kind, is_sample)
+       VALUES ('researcher', 'Check recent reviews for appointment tools', 'chat', true) RETURNING id`,
+    );
+    await client.query(
+      `INSERT INTO employee_chats (thread_id, employee, routine_key, question, answer, status, steps, cost, is_sample, asked_at, started_at)
+       VALUES ($1, 'researcher', 'sample_preview', 'Check recent 1 to 3 star reviews for small clinic booking tools.', NULL, 'working', $2::jsonb, 0.02, true, $3, $3)`,
+      [
+        rRunningThread.rows[0].id,
+        JSON.stringify([
+          { label: 'Thinking', at: isoOffset(0, 10) },
+          { label: 'Searching the web for "small clinic booking app reviews"', at: isoOffset(0, 10) },
+          { label: 'Reading 2 pages', at: isoOffset(0, 10) },
+        ]),
+        isoOffset(0, 10),
       ],
     );
     await client.query(
@@ -123,7 +165,7 @@ export async function loadSampleData(): Promise<{ added: number }> {
        VALUES ('researcher', 'did', 'Saved 1 sample product finding with 2 opened proof links (verdict: build).', true, $1)`,
       [isoOffset(-1, 8)],
     );
-    added += 4;
+    added += 8;
 
     // 2. Client Outreach sample company, waiting draft, question, and log
     const oRow = await client.query<{ id: number }>(

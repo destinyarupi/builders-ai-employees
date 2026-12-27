@@ -129,10 +129,13 @@
       question: string;
       answer: string | null;
       status: string;
+      steps: Array<{ label: string; at?: string }>;
+      live_status?: string | null;
       cost: number;
       error: string | null;
       is_sample: boolean;
       asked_at: string;
+      finished_at?: string | null;
     }>;
     drafts: Array<{
       id: number;
@@ -178,7 +181,15 @@
   };
   let lastOverview: TeamOverview | null = null;
   let toastTimer: number | null = null;
+  let pollTimer: number | null = null;
   let initialRouteChecked = false;
+
+  function stopPolling(): void {
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
 
   type Child = Node | string | number | null | undefined | false;
 
@@ -996,7 +1007,8 @@
 
   /* 4. Employee detail page (Chats, Waiting on you, Routines, Memory, Activity) */
 
-  async function renderEmployee(id: string, requestedTab?: string): Promise<void> {
+  async function renderEmployee(id: string, requestedTab?: string, requestedSub?: string): Promise<void> {
+    stopPolling();
     const detail = await apiFetch<EmployeeDetail>(`/api/employees/${encodeURIComponent(id)}`);
     const tabs: Array<{ key: string; label: string }> = [
       { key: 'chats', label: 'Chats' },
@@ -1006,6 +1018,19 @@
       { key: 'activity', label: 'Activity' },
     ];
     let activeTab = tabs.some((t) => t.key === requestedTab) ? (requestedTab as string) : 'waiting';
+    let selectedThreadId: number | null = null;
+    if (requestedSub === 'new') {
+      selectedThreadId = null;
+    } else if (requestedSub && /^\d+$/.test(requestedSub)) {
+      selectedThreadId = Number(requestedSub);
+    } else if (requestedSub) {
+      // Allow status shortcuts like #employee/researcher/chats/working|done|failed for direct inspection.
+      const matchChat = detail.chats.find((c) => c.status === requestedSub && c.thread_id);
+      if (matchChat && matchChat.thread_id) selectedThreadId = matchChat.thread_id;
+    }
+    if (selectedThreadId === null && requestedSub !== 'new' && detail.threads.length > 0) {
+      selectedThreadId = detail.threads[0].id;
+    }
 
     function openDraftDrawer(d: EmployeeDetail['drafts'][number]): void {
       const facts = el(
@@ -1248,19 +1273,65 @@
     }
 
     function drawTab(host: HTMLElement): void {
+      stopPolling();
       clear(host);
 
       if (activeTab === 'chats') {
-        const card = el('div', { class: 'card' });
-        card.append(
-          el('div', { class: 'card__head' }, el('h2', undefined, 'Chats'), el('span', { class: 'muted' }, 'Live chat runs are added in Part 2.')),
+        const chatsByThread = new Map<number, EmployeeDetail['chats']>();
+        for (const ch of detail.chats) {
+          if (!ch.thread_id) continue;
+          const arr = chatsByThread.get(ch.thread_id) || [];
+          arr.push(ch);
+          chatsByThread.set(ch.thread_id, arr);
+        }
+        for (const arr of chatsByThread.values()) {
+          arr.sort((a, b) => a.id - b.id);
+        }
+
+        const layout = el('div', { class: 'chat-layout' });
+
+        // Left: Thread list
+        const sidebar = el('aside', { class: 'card chat-sidebar' });
+        sidebar.append(
+          el(
+            'div',
+            { class: 'card__head' },
+            el('h2', undefined, 'Threads'),
+            el(
+              'button',
+              {
+                type: 'button',
+                class: 'btn btn--primary btn--sm',
+                onClick: () => {
+                  selectedThreadId = null;
+                  drawTab(host);
+                },
+              },
+              'New chat',
+            ),
+          ),
         );
-        if (!detail.threads.length && !detail.chats.length) {
-          card.append(el('div', { class: 'empty--box' }, el('h3', undefined, 'No chats yet'), el('p', { class: 'muted' }, 'Once the Claude engine is added in Part 2, your threads and live run steps appear here.')));
+
+        if (!detail.threads.length) {
+          sidebar.append(el('p', { class: 'empty' }, 'No chats yet. Start one on the right.'));
         } else {
-          const list = el('ul', { class: 'rows' });
-          for (const ch of detail.chats) {
-            list.append(
+          const tList = el('ul', { class: 'chat-threads' });
+          for (const t of detail.threads) {
+            const tChats = chatsByThread.get(t.id) || [];
+            const latest = tChats[tChats.length - 1];
+            const pillClass = latest?.status === 'failed'
+              ? 'pill pill--err'
+              : latest?.status === 'working' || latest?.status === 'queued'
+                ? 'pill pill--wait'
+                : 'pill pill--idle';
+            const statusText = latest?.status === 'working'
+              ? 'Working'
+              : latest?.status === 'queued'
+                ? 'Queued'
+                : latest?.status === 'failed'
+                  ? 'Failed'
+                  : 'Done';
+            tList.append(
               el(
                 'li',
                 undefined,
@@ -1268,40 +1339,236 @@
                   'button',
                   {
                     type: 'button',
-                    class: 'row',
-                    onClick: () =>
-                      openDrawer(
-                        ch.question.slice(0, 80),
-                        [
-                          el(
-                            'dl',
-                            { class: 'facts' },
-                            el('div', undefined, el('dt', undefined, 'Status'), el('dd', undefined, ch.status)),
-                            el('div', undefined, el('dt', undefined, 'Asked'), el('dd', undefined, fmtDateTime(ch.asked_at))),
-                            el('div', undefined, el('dt', undefined, 'Cost'), el('dd', undefined, fmtMoney(ch.cost))),
-                          ),
-                          el('h3', undefined, 'Prompt'),
-                          renderProse(ch.question),
-                          ch.answer ? el('h3', undefined, 'Reply') : null,
-                          ch.answer ? renderProse(ch.answer) : null,
-                          ch.error ? el('p', { class: 'error' }, ch.error) : null,
-                        ],
-                      ),
+                    class: 'chat-thread-btn',
+                    'aria-current': selectedThreadId === t.id ? 'true' : undefined,
+                    onClick: () => {
+                      selectedThreadId = t.id;
+                      drawTab(host);
+                    },
                   },
+                  el('strong', undefined, t.title, samplePill(t.is_sample)),
                   el(
                     'div',
-                    { class: 'row__main' },
-                    el('strong', undefined, ch.question, samplePill(ch.is_sample)),
-                    el('span', { class: 'row__sub' }, ch.answer ? ch.answer.slice(0, 140) : ch.status),
+                    { class: 'chat-thread-meta' },
+                    el('span', { class: pillClass }, statusText),
+                    el('span', undefined, fmtDate(t.updated_at)),
                   ),
-                  el('div', { class: 'row__side' }, fmtMoney(ch.cost), el('div', undefined, fmtDate(ch.asked_at))),
                 ),
               ),
             );
           }
-          card.append(list);
+          sidebar.append(tList);
         }
-        host.append(card);
+
+        // Right: Conversation stream + composer
+        const mainCard = el('section', { class: 'card chat-main' });
+        const activeThread = detail.threads.find((t) => t.id === selectedThreadId) || null;
+        const activeChats = activeThread ? (chatsByThread.get(activeThread.id) || []) : [];
+
+        mainCard.append(
+          el(
+            'div',
+            { class: 'card__head' },
+            el('h2', undefined, activeThread ? activeThread.title : `New chat with ${detail.display_name}`),
+            activeThread ? samplePill(activeThread.is_sample) : null,
+          ),
+        );
+
+        const stream = el('div', { class: 'chat-stream' });
+        if (!activeChats.length) {
+          stream.append(
+            el(
+              'div',
+              { class: 'empty--box' },
+              el('h3', undefined, `Ask ${detail.display_name} anything`),
+              el('p', { class: 'muted' }, 'Runs execute in the background, show live steps, save notes to memory, and stop before your monthly limit.'),
+            ),
+          );
+        } else {
+          for (const ch of activeChats) {
+            const turn = el('div', { class: 'chat-turn' });
+            turn.append(
+              el(
+                'div',
+                { class: 'chat-bubble chat-bubble--owner' },
+                el('div', { class: 'chat-bubble__head' }, el('strong', undefined, 'You'), el('span', undefined, fmtDateTime(ch.asked_at))),
+                renderProse(ch.question),
+              ),
+            );
+
+            const stepItems = Array.isArray(ch.steps) ? ch.steps : [];
+
+            if (ch.status === 'working' || ch.status === 'queued') {
+              const liveText = ch.live_status || stepItems[stepItems.length - 1]?.label || (ch.status === 'queued' ? 'Waiting in queue...' : 'Working...');
+              const stepList = stepItems.length
+                ? el('ul', { class: 'chat-steps' }, ...stepItems.map((s) => el('li', undefined, s.label)))
+                : null;
+              turn.append(
+                el(
+                  'div',
+                  { class: 'chat-bubble chat-bubble--working' },
+                  el(
+                    'div',
+                    { class: 'chat-bubble__head' },
+                    el('span', { class: 'chat-live' }, el('span', { class: 'chat-dot', 'aria-hidden': 'true' }), liveText),
+                    el('span', { class: 'pill pill--wait' }, ch.status === 'queued' ? 'Queued' : 'Working'),
+                  ),
+                  stepList,
+                  ch.cost > 0
+                    ? el('div', { class: 'chat-bubble__foot' }, el('span', undefined, `Cost so far: ${fmtMoney(ch.cost)}`, samplePill(ch.is_sample)))
+                    : null,
+                ),
+              );
+            } else if (ch.status === 'failed') {
+              const stepsFold = stepItems.length
+                ? el(
+                    'details',
+                    { class: 'chat-steps-fold' },
+                    el('summary', undefined, `Steps before stopping (${stepItems.length})`),
+                    el('ul', { class: 'chat-steps' }, ...stepItems.map((s) => el('li', undefined, s.label))),
+                  )
+                : null;
+              const retryBtn = el(
+                'button',
+                {
+                  type: 'button',
+                  class: 'btn btn--primary btn--sm',
+                  onClick: async () => {
+                    try {
+                      await apiFetch(`/api/employees/${encodeURIComponent(id)}/chats/${ch.id}/retry`, { method: 'POST', body: {} });
+                      showToast('Queued a retry.');
+                      await renderEmployee(id, 'chats', activeThread ? String(activeThread.id) : undefined);
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : 'Could not retry.', true);
+                    }
+                  },
+                },
+                'Try again',
+              );
+              turn.append(
+                el(
+                  'div',
+                  { class: 'chat-bubble chat-bubble--failed' },
+                  el(
+                    'div',
+                    { class: 'chat-bubble__head' },
+                    el('strong', undefined, `${detail.display_name} stopped`),
+                    el('span', { class: 'pill pill--err' }, 'Failed'),
+                  ),
+                  el('p', { class: 'error' }, ch.error || 'This run failed. Press Try again.'),
+                  stepsFold,
+                  el(
+                    'div',
+                    { class: 'chat-bubble__foot' },
+                    el('span', undefined, `Cost recorded: ${fmtMoney(ch.cost)}`, samplePill(ch.is_sample)),
+                    retryBtn,
+                  ),
+                ),
+              );
+            } else {
+              const stepsFold = stepItems.length
+                ? el(
+                    'details',
+                    { class: 'chat-steps-fold' },
+                    el('summary', undefined, `Steps (${stepItems.length})`),
+                    el('ul', { class: 'chat-steps' }, ...stepItems.map((s) => el('li', undefined, s.label))),
+                  )
+                : null;
+              turn.append(
+                el(
+                  'div',
+                  { class: 'chat-bubble' },
+                  el(
+                    'div',
+                    { class: 'chat-bubble__head' },
+                    el('strong', undefined, detail.display_name, samplePill(ch.is_sample)),
+                    el('span', undefined, fmtDateTime(ch.finished_at || ch.asked_at)),
+                  ),
+                  renderProse(ch.answer || ''),
+                  stepsFold,
+                  el(
+                    'div',
+                    { class: 'chat-bubble__foot' },
+                    el('span', undefined, `Run cost: ${fmtMoney(ch.cost)}`),
+                    el('span', { class: 'pill pill--active' }, 'Done'),
+                  ),
+                ),
+              );
+            }
+            stream.append(turn);
+          }
+        }
+        mainCard.append(stream);
+
+        // Composer form
+        const msgInput = el('textarea', {
+          id: 'chat-input',
+          rows: '3',
+          placeholder: `Ask ${detail.display_name} something...`,
+        });
+        const sendBtn = el('button', { type: 'submit', class: 'btn btn--primary' }, 'Send');
+        const composer = el(
+          'form',
+          {
+            class: 'chat-composer',
+            onSubmit: async (ev) => {
+              ev.preventDefault();
+              const text = msgInput.value.trim();
+              if (!text) return;
+              sendBtn.disabled = true;
+              sendBtn.textContent = 'Sending...';
+              try {
+                const res = await apiFetch<{ thread: { id: number } }>(`/api/employees/${encodeURIComponent(id)}/chats`, {
+                  method: 'POST',
+                  body: {
+                    thread_id: selectedThreadId || undefined,
+                    message: text,
+                  },
+                });
+                msgInput.value = '';
+                await renderEmployee(id, 'chats', String(res.thread.id));
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Could not send message.', true);
+                sendBtn.disabled = false;
+                sendBtn.textContent = 'Send';
+              }
+            },
+          },
+          el('label', { for: 'chat-input', class: 'visually-hidden' }, `Message ${detail.display_name}`),
+          msgInput,
+          el(
+            'div',
+            { class: 'chat-composer__bar' },
+            el(
+              'span',
+              { class: 'muted' },
+              detail.claude_configured
+                ? `Monthly spend: ${fmtMoney(detail.month_cost)} · Limit: ${fmtMoney(detail.monthly_limit)}`
+                : 'Set ANTHROPIC_API_KEY=... in .env and restart to send messages.',
+            ),
+            sendBtn,
+          ),
+        );
+        mainCard.append(composer);
+
+        layout.append(sidebar, mainCard);
+        host.append(layout);
+
+        // Poll active non-sample runs every 1.2s for live step updates.
+        const hasLiveRealRun = activeThread && activeChats.some((c) => !c.is_sample && (c.status === 'working' || c.status === 'queued'));
+        if (hasLiveRealRun && activeThread) {
+          const tid = activeThread.id;
+          pollTimer = window.setInterval(async () => {
+            try {
+              const latest = await apiFetch<{ chats: EmployeeDetail['chats'] }>(`/api/employees/${encodeURIComponent(id)}/threads/${tid}`);
+              const otherChats = detail.chats.filter((c) => c.thread_id !== tid);
+              detail.chats = [...otherChats, ...latest.chats];
+              drawTab(host);
+            } catch {
+              stopPolling();
+            }
+          }, 1200);
+        }
         return;
       }
 
@@ -1982,8 +2249,9 @@
         await renderEmployeeStart(parts[1]);
       } else if (section === 'employee' && parts[1]) {
         updateSidebar(overview, `employee/${parts[1]}`);
-        await renderEmployee(parts[1], parts[2]);
+        await renderEmployee(parts[1], parts[2], parts[3]);
       } else {
+        stopPolling();
         updateSidebar(overview, 'team');
         renderTeam(overview);
       }

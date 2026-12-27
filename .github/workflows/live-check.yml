@@ -1,0 +1,35 @@
+name: Live Claude check (manual only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: live-check-ci-password
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Create throwaway live-check database
+        run: docker exec "${{ job.services.postgres.id }}" createdb -U postgres live_check_bae
+      - name: Run live Claude check ($2.00 hard cap)
+        env:
+          DATABASE_URL: postgres://postgres:live-check-ci-password@localhost:5432/live_check_bae
+          DASHBOARD_PASSWORD: live-check-temp-password-1234
+          SESSION_SECRET: live-check-temp-session-secret-0123456789abcdef
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: node dist/scripts/live-check.js

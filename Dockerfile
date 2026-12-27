@@ -18,6 +18,7 @@ COPY settings.json ./
 COPY --from=build /app/dist ./dist
 COPY public ./public
 COPY migrations ./migrations
+COPY staff ./staff
 RUN mkdir -p /data && chown node:node /data
 VOLUME /data
 USER node

@@ -66,6 +66,10 @@ Clear all sample data when you are ready to use the app for real (your own recor
 docker compose exec app npm run sample:clear
 ```
 
+## Monthly spending limit
+
+The server checks your monthly spending limit (default `$20`, editable in Settings) before every call to Claude and stops runs when the limit is reached. Because a single in-flight call can finish slightly over the limit, set a hard spending cap in the Anthropic Claude Console as well.
+
 ## Hosting behind HTTPS and nightly backups
 
 By default, both direct Node runs (`BIND_HOST=127.0.0.1`) and `compose.yaml` bind to `127.0.0.1:3000` only. To reach the app over the internet, place it behind a reverse proxy with TLS (such as Caddy, Traefik, or Nginx) and set these in `.env`:

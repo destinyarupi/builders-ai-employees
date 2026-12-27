@@ -139,7 +139,8 @@ async function main() {
     `);
     await sleep(1500);
 
-    // 2. Capture Team (light, dark, phone, wide), Employee, Setup, and Settings.
+    // 2. Capture Team (light, dark, phone, wide), Employee, Setup, Settings,
+    // and sample running, finished, and failed chats (light, dark, phone).
     await snap('team-light-1440.png', 1440, 900, '#team', 'light');
     await snap('team-dark-1440.png', 1440, 900, '#team', 'dark');
     await snap('team-phone-390.png', 390, 844, '#team', 'light');
@@ -147,6 +148,18 @@ async function main() {
     await snap('employee-light-1440.png', 1440, 900, '#employee/researcher', 'light');
     await snap('setup-light-1440.png', 1440, 900, '#setup', 'light');
     await snap('settings-dark-1440.png', 1440, 900, '#settings', 'dark');
+
+    await snap('chat-running-light-1440.png', 1440, 900, '#employee/researcher/chats/working', 'light');
+    await snap('chat-running-dark-1440.png', 1440, 900, '#employee/researcher/chats/working', 'dark');
+    await snap('chat-running-phone-390.png', 390, 844, '#employee/researcher/chats/working', 'light');
+
+    await snap('chat-finished-light-1440.png', 1440, 900, '#employee/researcher/chats/done', 'light');
+    await snap('chat-finished-dark-1440.png', 1440, 900, '#employee/researcher/chats/done', 'dark');
+    await snap('chat-finished-phone-390.png', 390, 844, '#employee/researcher/chats/done', 'light');
+
+    await snap('chat-failed-light-1440.png', 1440, 900, '#employee/researcher/chats/failed', 'light');
+    await snap('chat-failed-dark-1440.png', 1440, 900, '#employee/researcher/chats/failed', 'dark');
+    await snap('chat-failed-phone-390.png', 390, 844, '#employee/researcher/chats/failed', 'light');
 
     ws.close();
   } finally {

@@ -8,6 +8,7 @@ import * as backup from './backup';
 import * as brand from './brand';
 import config, { redactSecrets, validateConfig } from './config';
 import * as db from './db';
+import * as engine from './engine';
 import { HttpError, errorMessage, isHttpError, readObject, sendJson } from './http';
 import * as settings from './settings';
 import * as team from './team';
@@ -153,6 +154,18 @@ async function employeeRoute(
     sendJson(res, 201, await team.addOwnerUpdate(id, await readObject(req)));
     return;
   }
+  if (sub === 'threads' && subId && /^\d{1,15}$/.test(subId) && req.method === 'GET') {
+    sendJson(res, 200, await team.getThread(id, subId));
+    return;
+  }
+  if (sub === 'chats' && !subId && req.method === 'POST') {
+    sendJson(res, 201, await engine.sendChat(id, await readObject(req)));
+    return;
+  }
+  if (sub === 'chats' && subId && /^\d{1,15}$/.test(subId) && req.method === 'POST') {
+    // Allow POST /api/employees/:id/chats/:chatId/retry via extra path segment handled below.
+    throw new HttpError(404, 'Not found');
+  }
 
   throw new HttpError(404, 'Not found');
 }
@@ -199,8 +212,8 @@ async function settingsRoute(
 async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
   auth.checkOrigin(req);
   const parts = url.pathname.split('/').slice(2);
-  const [name, id, sub, subId, extra] = parts;
-  if (extra !== undefined) throw new HttpError(404, 'Not found');
+  const [name, id, sub, subId, extra, tooMany] = parts;
+  if (tooMany !== undefined) throw new HttpError(404, 'Not found');
 
   if (name === 'login' && !id && req.method === 'POST') return login(req, res);
 
@@ -231,8 +244,14 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       return;
     }
   }
-  if (name === 'settings') return settingsRoute(req, res, id, sub);
-  if (name === 'employees') return employeeRoute(req, res, id, sub, subId);
+  if (name === 'settings' && extra === undefined) return settingsRoute(req, res, id, sub);
+  if (name === 'employees') {
+    if (sub === 'chats' && subId && /^\d{1,15}$/.test(subId) && extra === 'retry' && req.method === 'POST') {
+      sendJson(res, 201, await engine.retryChat(id as string, subId));
+      return;
+    }
+    if (extra === undefined) return employeeRoute(req, res, id, sub, subId);
+  }
 
   throw new HttpError(404, 'Not found');
 }
@@ -284,6 +303,7 @@ export async function start(): Promise<Server> {
   if (db.pool) {
     await db.migrate();
     await settings.ensureRoutines();
+    await engine.recoverOnStartup();
   } else {
     throw new Error('DATABASE_URL is not set: refusing to start without a database.');
   }

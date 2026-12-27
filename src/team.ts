@@ -2,6 +2,7 @@
 // (Chats, Waiting on you, Routines, Memory, Activity), plus owner notes,
 // question answers, and Social Media Manager "What I did" updates.
 import * as db from './db';
+import * as engine from './engine';
 import { getEmployee, listEmployees } from './employees';
 import type { DayCode, EmployeeDefinition } from './employees';
 import { HttpError } from './http';
@@ -353,7 +354,10 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
     setup_answers: profile?.answers || {},
     note_limits: emp.noteLimits,
     threads: threads.rows,
-    chats: chats.rows,
+    chats: chats.rows.map((c) => ({
+      ...c,
+      live_status: engine.currentStatus(Number(c.id)),
+    })),
     drafts: drafts.rows,
     questions: questions.rows,
     routines: buildRoutineViews(emp, routines.rows),
@@ -432,6 +436,27 @@ export async function deleteNote(employeeId: string, noteId: string): Promise<vo
   if (!res.rowCount) throw new HttpError(404, 'Note not found.');
 }
 
+export async function getThread(employeeId: string, threadId: string): Promise<Record<string, unknown>> {
+  const emp = getEmployee(employeeId);
+  if (!emp) throw new HttpError(404, 'Employee not found.');
+  const tid = Number(threadId);
+  if (!Number.isSafeInteger(tid) || tid < 1) throw new HttpError(404, 'Thread not found.');
+  const threadRes = await db.query('SELECT * FROM employee_threads WHERE id = $1 AND employee = $2', [tid, emp.id]);
+  const thread = threadRes.rows[0];
+  if (!thread) throw new HttpError(404, 'Thread not found.');
+  const chatsRes = await db.query(
+    'SELECT * FROM employee_chats WHERE thread_id = $1 AND employee = $2 ORDER BY id ASC',
+    [tid, emp.id],
+  );
+  return {
+    thread,
+    chats: chatsRes.rows.map((c) => ({
+      ...c,
+      live_status: engine.currentStatus(Number(c.id)),
+    })),
+  };
+}
+
 export async function answerQuestion(employeeId: string, questionId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const emp = getEmployee(employeeId);
   if (!emp) throw new HttpError(404, 'Employee not found.');
@@ -439,15 +464,26 @@ export async function answerQuestion(employeeId: string, questionId: string, bod
   if (!answer || answer.length > 2600) {
     throw new HttpError(400, 'Answer must be 1 to 2600 characters.');
   }
-  const { rows } = await db.query(
-    `UPDATE employee_questions
-     SET answer = $1, status = 'answered', answered_at = now()
-     WHERE id = $2 AND employee = $3
-     RETURNING *`,
-    [answer, Number(questionId), emp.id],
-  );
-  if (!rows[0]) throw new HttpError(404, 'Question not found.');
-  return rows[0];
+  const maxChars = emp.noteLimits.answer?.maxChars || 2600;
+  return db.transaction(async (client) => {
+    const { rows } = await client.query<{ id: number; question: string; answer: string; status: string }>(
+      `UPDATE employee_questions
+       SET answer = $1, status = 'answered', answered_at = now()
+       WHERE id = $2 AND employee = $3
+       RETURNING *`,
+      [answer, Number(questionId), emp.id],
+    );
+    const updated = rows[0];
+    if (!updated) throw new HttpError(404, 'Question not found.');
+
+    // Save the owner's answer as an answer memory note so the employee does not ask again.
+    const noteBody = `${updated.question}\n${answer}`.slice(0, maxChars);
+    await client.query(
+      "INSERT INTO employee_notes (employee, kind, body, is_sample) VALUES ($1, 'answer', $2, false)",
+      [emp.id, noteBody],
+    );
+    return updated;
+  });
 }
 
 export async function addOwnerUpdate(employeeId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {

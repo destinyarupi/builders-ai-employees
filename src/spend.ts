@@ -14,10 +14,12 @@ export const MODEL_PRICES: ReadonlyArray<readonly [RegExp, PriceTuple]> = [
   [/^claude-opus-5-[56]\b/i, [4, 20, 0.2, 5]],
   [/^claude-sonnet-5\b/i, [2, 10, 0.2, 2.5]],
   [/^claude-fable-5-2\b/i, [8, 40, 0.2, 10]],
+  [/^claude-fable-5(?:-[01])?\b/i, [10, 50, 1, 12.5]],
 ];
 
-// Any unknown model counts at the highest rate in the table so spend is never undercounted.
-export const HIGHEST_PRICE: PriceTuple = [8, 40, 0.4, 10];
+// Any unknown model counts at the highest rate in the table (Claude Fable 5 / 5.1)
+// so spend is never undercounted.
+export const HIGHEST_PRICE: PriceTuple = [10, 50, 1, 12.5];
 
 // Official Anthropic web_search tool fee: $10.00 per 1,000 searches ($0.01/search).
 // web_fetch has no per-request fee (token costs only).

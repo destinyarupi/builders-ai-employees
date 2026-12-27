@@ -717,7 +717,7 @@ async function executeRun(row: ChatRow): Promise<void> {
           `SELECT question, answer FROM (
              SELECT id, question, answer
              FROM employee_chats
-             WHERE thread_id = $1 AND status = 'done' AND id < $2 AND answer IS NOT NULL
+             WHERE thread_id = $1 AND status = 'done' AND is_sample = false AND id < $2 AND answer IS NOT NULL
              ORDER BY id DESC
              LIMIT $3
            ) recent
@@ -789,11 +789,11 @@ export async function drain(employeeId: string): Promise<void> {
       const res = await db.query<ChatRow>(
         `UPDATE employee_chats
          SET status = 'working', started_at = now()
-         WHERE status = 'queued'
+         WHERE status = 'queued' AND is_sample = false
            AND id = (
              SELECT min(id)
              FROM employee_chats
-             WHERE employee = $1 AND status = 'queued' AND ${lane.filter}
+             WHERE employee = $1 AND status = 'queued' AND is_sample = false AND ${lane.filter}
            )
          RETURNING id, thread_id, employee, routine_key, draft_id, question, usage`,
         [employeeId],
@@ -906,33 +906,56 @@ export async function retryChat(employeeId: string, chatId: string): Promise<Rec
       'Claude API key is not set. Add ANTHROPIC_API_KEY=... to .env and restart the server to retry.',
     );
   }
-  const found = await db.query<{
-    id: number;
-    thread_id: number | null;
-    routine_key: string | null;
-    draft_id: number | null;
-    question: string;
-    status: string;
-  }>('SELECT id, thread_id, routine_key, draft_id, question, status FROM employee_chats WHERE id = $1 AND employee = $2', [
-    Number(chatId),
-    emp.id,
-  ]);
-  const prev = found.rows[0];
-  if (!prev) throw new HttpError(404, 'Chat run not found.');
-  if (prev.status !== 'failed') throw new HttpError(409, 'Only failed runs can be retried.');
+  const cid = Number(chatId);
+  if (!Number.isSafeInteger(cid) || cid < 1) throw new HttpError(404, 'Chat run not found.');
 
-  // Keep the failed run and its recorded cost intact, and queue a fresh attempt in the same thread.
-  const created = await db.query(
-    `INSERT INTO employee_chats (thread_id, employee, routine_key, draft_id, question, status, is_sample)
-     VALUES ($1, $2, $3, $4, $5, 'queued', false)
-     RETURNING *`,
-    [prev.thread_id, emp.id, prev.routine_key, prev.draft_id, prev.question],
-  );
-  if (prev.thread_id) {
-    await db.query('UPDATE employee_threads SET updated_at = now() WHERE id = $1', [prev.thread_id]);
-  }
+  // Atomically lock the failed row so two clicks or concurrent requests cannot start two paid retries.
+  const createdId = await db.transaction(async (client) => {
+    const found = await client.query<{
+      id: number;
+      thread_id: number | null;
+      routine_key: string | null;
+      draft_id: number | null;
+      question: string;
+      status: string;
+      retried_by_id: number | null;
+    }>(
+      `SELECT id, thread_id, routine_key, draft_id, question, status, retried_by_id
+       FROM employee_chats
+       WHERE id = $1 AND employee = $2
+       FOR UPDATE`,
+      [cid, emp.id],
+    );
+    const prev = found.rows[0];
+    if (!prev) throw new HttpError(404, 'Chat run not found.');
+    if (prev.status !== 'failed') throw new HttpError(409, 'Only failed runs can be retried.');
+    if (prev.retried_by_id !== null) {
+      throw new HttpError(409, 'This failed run was already retried.');
+    }
+
+    // If the failed run lived in a sample thread, promote it so sample:clear keeps the retry.
+    if (prev.thread_id) {
+      await client.query('UPDATE employee_threads SET is_sample = false, updated_at = now() WHERE id = $1', [
+        prev.thread_id,
+      ]);
+    }
+
+    // Keep the failed run and its recorded cost intact, and queue one fresh attempt in the same thread.
+    const created = await client.query<{ id: number }>(
+      `INSERT INTO employee_chats (thread_id, employee, routine_key, draft_id, question, status, is_sample)
+       VALUES ($1, $2, $3, $4, $5, 'queued', false)
+       RETURNING id`,
+      [prev.thread_id, emp.id, prev.routine_key, prev.draft_id, prev.question],
+    );
+    await client.query(
+      'UPDATE employee_chats SET retried_by_id = $2 WHERE id = $1 AND retried_by_id IS NULL',
+      [prev.id, created.rows[0].id],
+    );
+    return created.rows[0].id;
+  });
+
   await drain(emp.id);
-  const refreshed = await db.query('SELECT * FROM employee_chats WHERE id = $1', [created.rows[0].id]);
+  const refreshed = await db.query('SELECT * FROM employee_chats WHERE id = $1', [createdId]);
   return refreshed.rows[0];
 }
 

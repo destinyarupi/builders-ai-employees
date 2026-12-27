@@ -301,7 +301,28 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
   const tz = snap.general.timezone;
 
   const [threads, chats, drafts, questions, routines, notes, logs, monthCostRow] = await Promise.all([
-    db.query('SELECT * FROM employee_threads WHERE employee = $1 ORDER BY updated_at DESC LIMIT 30', [emp.id]),
+    db.query(
+      `SELECT t.*,
+              latest.status AS latest_status,
+              COALESCE(counts.n, 0)::int AS chat_count
+       FROM employee_threads t
+       LEFT JOIN LATERAL (
+         SELECT status
+         FROM employee_chats
+         WHERE thread_id = t.id
+         ORDER BY id DESC
+         LIMIT 1
+       ) latest ON true
+       LEFT JOIN LATERAL (
+         SELECT count(*) AS n
+         FROM employee_chats
+         WHERE thread_id = t.id
+       ) counts ON true
+       WHERE t.employee = $1
+       ORDER BY t.updated_at DESC
+       LIMIT 30`,
+      [emp.id],
+    ),
     db.query('SELECT * FROM employee_chats WHERE employee = $1 ORDER BY asked_at DESC LIMIT 50', [emp.id]),
     db.query('SELECT * FROM employee_drafts WHERE employee = $1 ORDER BY updated_at DESC LIMIT 40', [emp.id]),
     db.query('SELECT * FROM employee_questions WHERE employee = $1 ORDER BY status ASC, asked_at DESC LIMIT 30', [emp.id]),
@@ -409,14 +430,16 @@ export async function addNote(employeeId: string, body: Record<string, unknown>)
 export async function updateNote(employeeId: string, noteId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const emp = getEmployee(employeeId);
   if (!emp) throw new HttpError(404, 'Employee not found.');
-  const existing = await db.query<{ id: number; kind: string }>(
-    'SELECT id, kind FROM employee_notes WHERE id = $1 AND employee = $2',
+  const existing = await db.query<{ id: number; kind: string; question_id: number | null }>(
+    'SELECT id, kind, question_id FROM employee_notes WHERE id = $1 AND employee = $2',
     [Number(noteId), emp.id],
   );
   const row = existing.rows[0];
   if (!row) throw new HttpError(404, 'Note not found.');
   const limit = emp.noteLimits[row.kind];
-  const maxChars = limit ? limit.maxChars : 2000;
+  const baseMax = limit ? limit.maxChars : 2000;
+  // Answer notes linked to a question store the full question plus the full answer.
+  const maxChars = row.kind === 'answer' && row.question_id !== null ? baseMax + 1100 : baseMax;
   const text = typeof body.body === 'string' ? body.body.trim() : '';
   if (!text) throw new HttpError(400, 'Note text cannot be empty.');
   if (text.length > maxChars) {
@@ -460,28 +483,66 @@ export async function getThread(employeeId: string, threadId: string): Promise<R
 export async function answerQuestion(employeeId: string, questionId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const emp = getEmployee(employeeId);
   if (!emp) throw new HttpError(404, 'Employee not found.');
+  const qid = Number(questionId);
+  if (!Number.isSafeInteger(qid) || qid < 1) throw new HttpError(404, 'Question not found.');
+
+  const answerLimit = emp.noteLimits.answer || { maxChars: 2600, maxCount: 60, label: 'Your answers' };
   const answer = typeof body.answer === 'string' ? body.answer.trim() : '';
-  if (!answer || answer.length > 2600) {
-    throw new HttpError(400, 'Answer must be 1 to 2600 characters.');
+  if (!answer || answer.length > answerLimit.maxChars) {
+    throw new HttpError(400, `Answer must be 1 to ${answerLimit.maxChars} characters.`);
   }
-  const maxChars = emp.noteLimits.answer?.maxChars || 2600;
+
   return db.transaction(async (client) => {
-    const { rows } = await client.query<{ id: number; question: string; answer: string; status: string }>(
+    const qRes = await client.query<{ id: number; question: string; is_sample: boolean }>(
+      'SELECT id, question, is_sample FROM employee_questions WHERE id = $1 AND employee = $2 FOR UPDATE',
+      [qid, emp.id],
+    );
+    const existingQ = qRes.rows[0];
+    if (!existingQ) throw new HttpError(404, 'Question not found.');
+
+    const existingNoteRes = await client.query<{ id: number }>(
+      'SELECT id FROM employee_notes WHERE employee = $1 AND question_id = $2',
+      [emp.id, qid],
+    );
+    const existingNote = existingNoteRes.rows[0];
+
+    // Enforce the employee's answer note limit before saving so nothing is dropped silently.
+    if (!existingNote && !existingQ.is_sample) {
+      const countRes = await client.query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM employee_notes WHERE employee = $1 AND kind = 'answer' AND is_sample = false",
+        [emp.id],
+      );
+      if ((countRes.rows[0]?.n || 0) >= answerLimit.maxCount) {
+        throw new HttpError(
+          409,
+          `Memory is full (${answerLimit.maxCount} answer notes). Delete an old answer in Memory before answering a new question.`,
+        );
+      }
+    }
+
+    const { rows } = await client.query<{ id: number; question: string; answer: string; status: string; is_sample: boolean }>(
       `UPDATE employee_questions
        SET answer = $1, status = 'answered', answered_at = now()
        WHERE id = $2 AND employee = $3
        RETURNING *`,
-      [answer, Number(questionId), emp.id],
+      [answer, qid, emp.id],
     );
     const updated = rows[0];
-    if (!updated) throw new HttpError(404, 'Question not found.');
 
-    // Save the owner's answer as an answer memory note so the employee does not ask again.
-    const noteBody = `${updated.question}\n${answer}`.slice(0, maxChars);
-    await client.query(
-      "INSERT INTO employee_notes (employee, kind, body, is_sample) VALUES ($1, 'answer', $2, false)",
-      [emp.id, noteBody],
-    );
+    // Keep the full question and full answer without silently slicing the owner's answer.
+    // Match the question's is_sample flag, and update the existing note on re-answer.
+    const noteBody = `${updated.question}\n${answer}`;
+    if (existingNote) {
+      await client.query(
+        'UPDATE employee_notes SET body = $1, is_sample = $2, at = now() WHERE id = $3',
+        [noteBody, updated.is_sample, existingNote.id],
+      );
+    } else {
+      await client.query(
+        "INSERT INTO employee_notes (employee, kind, body, is_sample, question_id) VALUES ($1, 'answer', $2, $3, $4)",
+        [emp.id, noteBody, updated.is_sample, updated.id],
+      );
+    }
     return updated;
   });
 }

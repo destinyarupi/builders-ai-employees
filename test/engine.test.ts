@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -547,10 +548,15 @@ test('fallback iterations count every attempt and unknown models use highest pri
   // Total = $1.72
   assert.equal(spend.costOf(usage), 1.72);
 
-  // Unknown model counts at HIGHEST_PRICE ($8 input, $40 output per 1M).
+  // Unknown model counts at HIGHEST_PRICE (Claude Fable 5 / 5.1: $10 in, $50 out, $1 cache read, $12.50 cache write).
   const unknownUsage: SpendMod.UsageMap = {};
-  spend.addReplyUsage(unknownUsage, 'claude-future-99', { input_tokens: 1_000_000, output_tokens: 500_000 });
-  assert.equal(spend.costOf(unknownUsage), 8 + 20);
+  spend.addReplyUsage(unknownUsage, 'claude-future-99', {
+    input_tokens: 1_000_000,
+    output_tokens: 500_000,
+    cache_read_input_tokens: 1_000_000,
+    cache_creation_input_tokens: 1_000_000,
+  });
+  assert.equal(spend.costOf(unknownUsage), 10 + 25 + 1 + 12.5);
 });
 
 test('colleague Q&A caps at 3 per run, colleague cannot ask further, and owner answers save as notes', async () => {
@@ -783,5 +789,352 @@ test('without a Claude key everything opens and sending a chat names the missing
     assert.match(chatRes.data.error, /\.env/);
   } finally {
     config.anthropicApiKey = savedKey;
+  }
+});
+
+test('sample working rows do not block real chats or real routines, and sample messages stay out of Claude history', async () => {
+  await resetChatsAndLimit(20);
+  await loadSampleData();
+
+  const seenHistories: Array<ClaudeMod.ClaudeMessage[]> = [];
+  claude.setTransport(async (req: ClaudeRequest) => {
+    seenHistories.push(JSON.parse(JSON.stringify(req.messages)) as ClaudeMod.ClaudeMessage[]);
+    return {
+      id: 'm_sample_ok',
+      model: req.model,
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'Real run finished cleanly.' }],
+      usage: makeUsage(300, 100),
+    };
+  });
+
+  // Find the sample done thread for researcher and send a real chat inside it.
+  const sampleDoneThread = (
+    await db.query<{ id: number }>(
+      "SELECT thread_id AS id FROM employee_chats WHERE employee = 'researcher' AND is_sample = true AND status = 'done' LIMIT 1",
+    )
+  ).rows[0];
+  assert.ok(sampleDoneThread);
+
+  const realChat = await engine.sendChat('researcher', {
+    thread_id: sampleDoneThread.id,
+    message: 'Real follow-up inside a sample thread',
+  });
+  const realJob = await engine.enqueueJob('researcher', {
+    routineKey: 'research',
+    prompt: 'Real routine while sample working job exists',
+  });
+  await engine.waitForIdle();
+
+  const statuses = (
+    await db.query<{ id: number; status: string }>(
+      'SELECT id, status FROM employee_chats WHERE id = ANY($1) ORDER BY id',
+      [[realChat.chat.id, realJob.id]],
+    )
+  ).rows;
+  assert.deepEqual(statuses.map((s) => s.status), ['done', 'done']);
+
+  // Verify the sample done message was NOT sent to Claude as prior history.
+  const followUpMsgs = seenHistories.find((msgs) => JSON.stringify(msgs).includes('Real follow-up inside a sample thread'));
+  assert.ok(followUpMsgs);
+  assert.equal(followUpMsgs.length, 1, 'sample thread messages must not be included in real Claude history');
+  assert.ok(!JSON.stringify(followUpMsgs).includes('Shared invoice intake monitor'));
+
+  await clearSampleData();
+});
+
+test('older threads still open with their runs when another thread has 55 newer runs', async () => {
+  await resetChatsAndLimit(20);
+
+  const threadA = (
+    await db.query<{ id: number }>(
+      "INSERT INTO employee_threads (employee, title, kind, is_sample) VALUES ('researcher', 'Older thread A', 'chat', false) RETURNING id",
+    )
+  ).rows[0];
+  await db.query(
+    `INSERT INTO employee_chats (thread_id, employee, question, answer, status, is_sample)
+     VALUES ($1, 'researcher', 'Old question A', 'Old answer A', 'done', false)`,
+    [threadA.id],
+  );
+
+  const threadB = (
+    await db.query<{ id: number }>(
+      "INSERT INTO employee_threads (employee, title, kind, is_sample) VALUES ('researcher', 'Busy thread B', 'chat', false) RETURNING id",
+    )
+  ).rows[0];
+  for (let i = 0; i < 55; i++) {
+    await db.query(
+      `INSERT INTO employee_chats (thread_id, employee, question, answer, status, is_sample)
+       VALUES ($1, 'researcher', $2, $3, 'done', false)`,
+      [threadB.id, `Busy question ${i}`, `Busy answer ${i}`],
+    );
+  }
+
+  const empRes = await call<{
+    threads: Array<{ id: number; title: string; latest_status: string; chat_count: number }>;
+  }>('/api/employees/researcher');
+  assert.equal(empRes.status, 200);
+  const foundA = empRes.data.threads.find((t) => Number(t.id) === Number(threadA.id));
+  assert.ok(foundA, 'older thread A must still appear in threads list');
+  assert.equal(foundA.latest_status, 'done');
+  assert.equal(foundA.chat_count, 1);
+
+  const threadRes = await call<{ chats: Array<{ question: string; answer: string }> }>(
+    `/api/employees/researcher/threads/${threadA.id}`,
+  );
+  assert.equal(threadRes.status, 200);
+  assert.equal(threadRes.data.chats.length, 1);
+  assert.equal(threadRes.data.chats[0].question, 'Old question A');
+  assert.equal(threadRes.data.chats[0].answer, 'Old answer A');
+});
+
+test('answerQuestion keeps full answer, updates existing note on re-answer, matches is_sample, and enforces 60-note limit', async () => {
+  await resetChatsAndLimit(20);
+
+  // 1. Long question + 2600-char answer must keep every character of the answer.
+  const longQ = 'Q: ' + 'q'.repeat(500);
+  const fullAnswer = 'START-' + 'a'.repeat(2588) + '-END!!';
+  assert.equal(fullAnswer.length, 2600);
+  const q1 = (
+    await db.query<{ id: number }>(
+      "INSERT INTO employee_questions (employee, question, status, is_sample) VALUES ('researcher', $1, 'open', false) RETURNING id",
+      [longQ],
+    )
+  ).rows[0];
+
+  const ans1 = await call(`/api/employees/researcher/questions/${q1.id}`, {
+    method: 'POST',
+    body: { answer: fullAnswer },
+  });
+  assert.equal(ans1.status, 200);
+  const notes1 = (
+    await db.query<{ id: number; body: string; is_sample: boolean }>(
+      "SELECT id, body, is_sample FROM employee_notes WHERE employee = 'researcher' AND kind = 'answer'",
+    )
+  ).rows;
+  assert.equal(notes1.length, 1);
+  assert.ok(notes1[0].body.endsWith(fullAnswer), 'full 2600-character answer must be preserved');
+  assert.equal(notes1[0].is_sample, false);
+
+  // 2. Re-answering the same question updates the first note instead of adding a duplicate.
+  const ans2 = await call(`/api/employees/researcher/questions/${q1.id}`, {
+    method: 'POST',
+    body: { answer: 'Updated shorter answer' },
+  });
+  assert.equal(ans2.status, 200);
+  const notes2 = (
+    await db.query<{ id: number; body: string }>(
+      "SELECT id, body FROM employee_notes WHERE employee = 'researcher' AND kind = 'answer'",
+    )
+  ).rows;
+  assert.equal(notes2.length, 1, 're-answering must update the existing note, not insert a second one');
+  assert.equal(notes2[0].id, notes1[0].id);
+  assert.ok(notes2[0].body.includes('Updated shorter answer'));
+
+  // 3. Answering a sample question sets is_sample = true and disappears on sample:clear.
+  const sampleQ = (
+    await db.query<{ id: number }>(
+      "INSERT INTO employee_questions (employee, question, status, is_sample) VALUES ('researcher', 'Sample question?', 'open', true) RETURNING id",
+    )
+  ).rows[0];
+  const sampleAns = await call(`/api/employees/researcher/questions/${sampleQ.id}`, {
+    method: 'POST',
+    body: { answer: 'Sample answer text' },
+  });
+  assert.equal(sampleAns.status, 200);
+  const sampleNote = (
+    await db.query<{ is_sample: boolean }>('SELECT is_sample FROM employee_notes WHERE question_id = $1', [sampleQ.id])
+  ).rows[0];
+  assert.equal(sampleNote.is_sample, true);
+  await clearSampleData();
+  const afterClear = (await db.query('SELECT * FROM employee_notes WHERE body LIKE $1', ['%Sample answer text%'])).rows;
+  assert.equal(afterClear.length, 0, 'sample question answer note must be cleared by sample:clear');
+
+  // 4. Enforces the 60-note limit for answer notes and tells the owner plainly instead of dropping.
+  for (let i = 1; i < 60; i++) {
+    await db.query(
+      "INSERT INTO employee_notes (employee, kind, body, is_sample) VALUES ('researcher', 'answer', $1, false)",
+      [`Existing answer ${i}`],
+    );
+  }
+  const qFull = (
+    await db.query<{ id: number }>(
+      "INSERT INTO employee_questions (employee, question, status, is_sample) VALUES ('researcher', '61st question?', 'open', false) RETURNING id",
+    )
+  ).rows[0];
+  const fullRes = await call<{ error: string }>(`/api/employees/researcher/questions/${qFull.id}`, {
+    method: 'POST',
+    body: { answer: 'Should be refused because memory is full' },
+  });
+  assert.equal(fullRes.status, 409);
+  assert.match(fullRes.data.error, /Memory is full/i);
+  const qFullRow = (await db.query<{ status: string }>('SELECT status FROM employee_questions WHERE id = $1', [qFull.id])).rows[0];
+  assert.equal(qFullRow.status, 'open', 'question must stay open when answer note limit is reached');
+});
+
+test('pressing Try again twice at the same moment starts only one retry', async () => {
+  await resetChatsAndLimit(20);
+  const thread = (
+    await db.query<{ id: number }>(
+      "INSERT INTO employee_threads (employee, title, kind, is_sample) VALUES ('researcher', 'Double retry test', 'chat', false) RETURNING id",
+    )
+  ).rows[0];
+  const failed = (
+    await db.query<{ id: number }>(
+      `INSERT INTO employee_chats (thread_id, employee, question, status, error, is_sample)
+       VALUES ($1, 'researcher', 'Retry me once', 'failed', 'Temporary failure', false)
+       RETURNING id`,
+      [thread.id],
+    )
+  ).rows[0];
+
+  let runCount = 0;
+  installStrictFake((req) => {
+    runCount++;
+    return {
+      id: 'm_single_retry',
+      model: req.model,
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'Retried once.' }],
+      usage: makeUsage(200, 50),
+    };
+  });
+
+  const [r1, r2] = await Promise.all([
+    call(`/api/employees/researcher/chats/${failed.id}/retry`, { method: 'POST', body: {} }),
+    call(`/api/employees/researcher/chats/${failed.id}/retry`, { method: 'POST', body: {} }),
+  ]);
+  await engine.waitForIdle();
+
+  const codes = [r1.status, r2.status].sort((a, b) => a - b);
+  assert.deepEqual(codes, [201, 409], 'one retry must succeed and the second must be refused with 409');
+  assert.equal(runCount, 1, 'only one paid retry run may execute');
+});
+
+test('real callSdk sends expected request shape, retries once after 529, and redacts echoed key on error', async () => {
+  claude.setTransport(null);
+  claude.setRetryDelaysForTest([10, 10]);
+
+  const received: Array<{
+    url: string;
+    headers: http.IncomingHttpHeaders;
+    body: Record<string, unknown>;
+  }> = [];
+  let mode: '529_then_ok' | 'leak_error' = '529_then_ok';
+  let attemptCount = 0;
+
+  const fakeApi = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(Buffer.from(c));
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+    received.push({ url: req.url || '', headers: req.headers, body: parsed });
+    attemptCount++;
+
+    if (mode === '529_then_ok' && attemptCount === 1) {
+      res.writeHead(529, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }));
+      return;
+    }
+
+    if (mode === 'leak_error') {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          type: 'error',
+          error: { type: 'invalid_request_error', message: `Upstream echoed secret ${FAKE_CLAUDE_KEY}` },
+        }),
+      );
+      return;
+    }
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        id: 'msg_sdk_ok',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-sonnet-5-6',
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        content: [{ type: 'text', text: 'Hello from local fake SDK endpoint.' }],
+        usage: { input_tokens: 120, output_tokens: 30, cache_read_input_tokens: 80 },
+      }),
+    );
+  });
+
+  await new Promise<void>((resolve) => fakeApi.listen(0, '127.0.0.1', resolve));
+  const fakeAddr = fakeApi.address() as AddressInfo;
+  const origBaseUrl = process.env.ANTHROPIC_BASE_URL;
+  process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${fakeAddr.port}`;
+
+  const capturedLogs: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    capturedLogs.push(args.map(String).join(' '));
+  };
+
+  try {
+    // 1. 529 -> automatic retry -> 200 OK
+    const reply = await claude.createMessage({
+      model: 'claude-sonnet-5-6',
+      effort: 'medium',
+      system: 'Standing instructions for SDK test.',
+      tools: [
+        {
+          name: 'read_log',
+          description: 'Read log',
+          input_schema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+        },
+      ],
+      messages: [{ role: 'user', content: 'Hello via real SDK' }],
+    });
+
+    assert.equal(reply.id, 'msg_sdk_ok');
+    assert.equal(attemptCount, 2, 'SDK must retry once after HTTP 529');
+    assert.equal(received.length, 2);
+
+    const first = received[0];
+    assert.equal(first.headers['x-api-key'], FAKE_CLAUDE_KEY);
+    assert.match(String(first.headers['anthropic-beta'] || ''), /server-side-fallback-2026-07-01/);
+    assert.equal(first.body.model, 'claude-sonnet-5-6');
+    assert.equal(first.body.max_tokens, 16000);
+    assert.equal(first.body.fallbacks, 'default');
+    assert.deepEqual(first.body.output_config, { effort: 'medium' });
+    assert.equal(first.body.temperature, undefined);
+    assert.equal(first.body.budget_tokens, undefined);
+    assert.equal(first.body.tool_choice, undefined);
+    const sys = first.body.system as Array<{ cache_control?: { type: string } }>;
+    assert.equal(sys[0].cache_control?.type, 'ephemeral');
+    const tools = first.body.tools as Array<{ type?: string; name?: string }>;
+    assert.ok(tools.some((t) => t.type === 'web_search_20260318'));
+    assert.ok(tools.some((t) => t.type === 'web_fetch_20260318'));
+
+    // 2. Error echoing API key must be redacted from both thrown error and console.error
+    mode = 'leak_error';
+    await assert.rejects(
+      () =>
+        claude.createMessage({
+          model: 'claude-sonnet-5-6',
+          effort: 'medium',
+          system: 'Standing instructions',
+          tools: [],
+          messages: [{ role: 'user', content: 'Trigger leaked key error' }],
+        }),
+      (err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        assert.ok(!msg.includes(FAKE_CLAUDE_KEY), 'API key must not appear in thrown error');
+        return true;
+      },
+    );
+    const logText = capturedLogs.join('\n');
+    assert.ok(logText.includes('[redacted]'), 'expected redacted marker in console.error');
+    assert.ok(!logText.includes(FAKE_CLAUDE_KEY), 'API key must not appear in console.error');
+  } finally {
+    console.error = origError;
+    claude.setRetryDelaysForTest(null);
+    if (origBaseUrl === undefined) delete process.env.ANTHROPIC_BASE_URL;
+    else process.env.ANTHROPIC_BASE_URL = origBaseUrl;
+    fakeApi.close();
+    fakeApi.closeAllConnections?.();
   }
 });

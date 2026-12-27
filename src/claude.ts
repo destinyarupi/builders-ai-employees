@@ -57,13 +57,18 @@ export interface ClaudeReply {
 export type ClaudeTransport = (req: ClaudeRequest) => Promise<ClaudeReply>;
 
 const RETRY_STATUSES = new Set([408, 429, 500, 502, 503, 504, 529]);
-const RETRY_DELAYS_MS = [1500, 4000];
+const DEFAULT_RETRY_DELAYS_MS = [1500, 4000];
+let retryDelaysMs: number[] = [...DEFAULT_RETRY_DELAYS_MS];
 
 let customTransport: ClaudeTransport | null = null;
-let cachedClient: { key: string; client: Anthropic } | null = null;
+let cachedClient: { cacheKey: string; client: Anthropic } | null = null;
 
 export function setTransport(transport: ClaudeTransport | null): void {
   customTransport = transport;
+}
+
+export function setRetryDelaysForTest(delaysMs: number[] | null): void {
+  retryDelaysMs = delaysMs ? [...delaysMs] : [...DEFAULT_RETRY_DELAYS_MS];
 }
 
 export function hasCustomTransport(): boolean {
@@ -81,10 +86,16 @@ function getClient(): Anthropic {
       'Claude API key is not set. Add ANTHROPIC_API_KEY=... to .env and restart the server.',
     );
   }
-  if (!cachedClient || cachedClient.key !== config.anthropicApiKey) {
+  const baseURL = process.env.ANTHROPIC_BASE_URL || undefined;
+  const cacheKey = `${config.anthropicApiKey}|${baseURL || ''}`;
+  if (!cachedClient || cachedClient.cacheKey !== cacheKey) {
     cachedClient = {
-      key: config.anthropicApiKey,
-      client: new Anthropic({ apiKey: config.anthropicApiKey, maxRetries: 0 }),
+      cacheKey,
+      client: new Anthropic({
+        apiKey: config.anthropicApiKey,
+        ...(baseURL ? { baseURL } : {}),
+        maxRetries: 0,
+      }),
     };
   }
   return cachedClient.client;
@@ -171,8 +182,8 @@ async function callSdk(req: ClaudeRequest): Promise<ClaudeReply> {
       };
     } catch (err) {
       const status = statusFromError(err);
-      if (status && RETRY_STATUSES.has(status) && attempt < RETRY_DELAYS_MS.length) {
-        await sleep(RETRY_DELAYS_MS[attempt]);
+      if (status && RETRY_STATUSES.has(status) && attempt < retryDelaysMs.length) {
+        await sleep(retryDelaysMs[attempt]);
         continue;
       }
       const safe = redactSecrets(errorMessage(err));

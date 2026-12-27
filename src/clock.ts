@@ -8,10 +8,12 @@ import path from 'path';
 import * as claude from './claude';
 import { redactSecrets } from './config';
 import * as db from './db';
+import * as drafts from './drafts';
 import { getEmployee } from './employees';
 import type { DayCode, EmployeeDefinition, RoutineSpec } from './employees';
 import * as engine from './engine';
 import { HttpError, errorMessage } from './http';
+import * as outreach from './outreach';
 import * as researcher from './researcher';
 import * as settings from './settings';
 
@@ -203,28 +205,35 @@ function readRoutinePrompt(emp: EmployeeDefinition, spec: RoutineSpec): string {
   ].join('\n');
 }
 
-export async function checkSkipReason(employeeId: string, routineKey: string): Promise<string | null> {
+export interface SkipReason {
+  text: string;
+  // True when there was a reason to run and something is in the way, so the page shows an alert.
+  failed: boolean;
+}
+
+export async function checkSkipReason(employeeId: string, routineKey: string): Promise<SkipReason | null> {
   if (employeeId === 'researcher' && routineKey === 'watch') {
     const count = await researcher.watchlistCount();
     if (count === 0) {
-      return 'Watchlist is empty. Skipped with no call to Claude.';
+      return { text: 'Watchlist is empty. Skipped with no call to Claude.', failed: false };
     }
   }
+  if (getEmployee(employeeId)?.workTable === 'outreach') return outreach.skipReason(routineKey);
   return null;
 }
 
-async function recordSkipped(employeeId: string, routineKey: string, reason: string): Promise<void> {
+async function recordSkipped(employeeId: string, routineKey: string, reason: SkipReason): Promise<void> {
   await db.query(
     `UPDATE employee_routines
      SET last_run_at = now(),
-         last_status = 'skipped',
-         last_error = NULL,
-         last_summary = $3,
+         last_status = CASE WHEN $4 THEN 'failed' ELSE 'skipped' END,
+         last_error = CASE WHEN $4 THEN $3 END,
+         last_summary = CASE WHEN $4 THEN NULL ELSE $3 END,
          last_cost = 0,
          deferred_due_on = NULL,
          updated_at = now()
      WHERE employee = $1 AND routine_key = $2`,
-    [employeeId, routineKey, reason],
+    [employeeId, routineKey, reason.text, reason.failed],
   );
 }
 
@@ -321,6 +330,13 @@ export async function tick(
 
   // Purge expired source_cache rows so old 1.5 MB responses never accumulate.
   await db.query('DELETE FROM source_cache WHERE expires_at <= $1', [now.toISOString()]);
+  await drafts.settleStuck(false);
+  try {
+    await outreach.hourlyMailCheck(now);
+  } catch (err) {
+    // Broken mail must never stop the other employees' routines.
+    console.error('mail check failed:', redactSecrets(errorMessage(err)));
+  }
 
   const snap = await settings.getSnapshot();
   const tz = snap.general.timezone;
@@ -373,9 +389,9 @@ export async function tick(
         `UPDATE employee_routines
          SET last_run_on = $3::date,
              last_run_at = $4,
-             last_status = 'skipped',
-             last_error = NULL,
-             last_summary = $5,
+             last_status = CASE WHEN $6 THEN 'failed' ELSE 'skipped' END,
+             last_error = CASE WHEN $6 THEN $5 END,
+             last_summary = CASE WHEN $6 THEN NULL ELSE $5 END,
              last_cost = 0,
              deferred_due_on = NULL,
              updated_at = now()
@@ -384,9 +400,9 @@ export async function tick(
            AND enabled = true
            AND (last_run_on IS NULL OR last_run_on < $3::date)
          RETURNING employee`,
-        [emp.id, spec.key, dueDate, now.toISOString(), skipReason],
+        [emp.id, spec.key, dueDate, now.toISOString(), skipReason.text, skipReason.failed],
       );
-      if (claimSkip.rows.length) skipped.push(`${emp.id}:${spec.key}`);
+      if (claimSkip.rows.length) (skipReason.failed ? missed : skipped).push(`${emp.id}:${spec.key}`);
       continue;
     }
 
@@ -488,7 +504,7 @@ export async function runNow(
   const skipReason = await checkSkipReason(emp.id, spec.key);
   if (skipReason) {
     await recordSkipped(emp.id, spec.key, skipReason);
-    return { status: 'skipped', reason: skipReason };
+    return { status: 'skipped', reason: skipReason.text };
   }
 
   if (!claude.isConfigured()) {

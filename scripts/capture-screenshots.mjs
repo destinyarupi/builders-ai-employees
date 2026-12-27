@@ -183,6 +183,20 @@ async function main() {
     await snap('research-brief-dark-1440.png', 1440, 900, '#employee/researcher/waiting/brief', 'dark');
     await snap('research-brief-phone-390.png', 390, 844, '#employee/researcher/waiting/brief', 'light');
 
+    // Part 4: the company list with weekly numbers, and drafts to approve (light, dark, phone).
+    for (const [name, hash] of [
+      ['outreach', '#employee/outreach/waiting'],
+      ['draft-waiting', '#employee/outreach/waiting/draft'],
+      ['draft-flagged', '#employee/outreach/waiting/flagged'],
+      ['draft-changed', '#employee/outreach/waiting/changed'],
+      ['draft-unsure', '#employee/outreach/waiting/unsure'],
+      ['outreach-company', '#employee/outreach/waiting/company'],
+    ]) {
+      await snap(`${name}-light-1440.png`, 1440, 900, hash, 'light');
+      await snap(`${name}-dark-1440.png`, 1440, 900, hash, 'dark');
+      await snap(`${name}-phone-390.png`, 390, 844, hash, 'light');
+    }
+
     ws.close();
   } finally {
     chrome.kill('SIGTERM');

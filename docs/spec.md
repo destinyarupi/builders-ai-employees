@@ -192,7 +192,9 @@ A job ad is not a reason, because those belong to the Career Manager. A company 
 
 #### What you do
 
-You approve, edit or send back every email. It leaves when you press Approve (or copy and press "I sent it" if no gateway is connected).
+You approve, edit, send back or drop every email. It leaves when you press Approve and send (or copy and press "I sent it" if no gateway is connected). You see the exact final text first, a list of things to check (a price, a date, a word you banned), and after a rewrite the words that changed.
+
+You can add a company yourself, and mark one as answered, call, won or closed. If nobody can tell whether an answer means "stop", the company waits until you decide, and nothing goes out to it.
 
 #### What it needs from you first
 
@@ -212,6 +214,8 @@ You approve, edit or send back every email. It leaves when you press Approve (or
 10. How many new companies a week? *Suggested: 10.*
 11. What happens when someone is interested? *Suggested: it drafts a reply, and you approve it. Add a booking link only if you want calls.*
 12. Which postal address goes in the footer?
+13. How do you sign your emails?
+14. Which of your email addresses sends them? Only with a gateway.
 
 **The law:** in the United States every business email needs a truthful subject, a postal address and a way to opt out. [FTC guide](https://www.ftc.gov/business-guidance/resources/can-spam-act-compliance-guide-business) In the United Kingdom you may email limited companies without consent if you say who you are and how to opt out, but most sole traders need to agree first. [ICO guide](https://ico.org.uk/for-organisations/direct-marketing-and-privacy-and-electronic-communications/business-to-business-marketing/) Check the rules of each country you write to.
 
@@ -409,6 +413,8 @@ The server checks once a minute what is due.
 - Your Approve covers one exact text via a SHA-256 fingerprint of recipient, account, subject, body, files and planned time. If anything changed since you opened it, the server refuses with 409.
 - Approve transitions `waiting` to `sending` in one conditional SQL statement. Every send has its own idempotency key. If delivery is uncertain, the draft becomes `unsure` and is never retried automatically.
 - Send back, with your note, starts a new run on the same draft.
+- Before it sends, the server looks in the mailbox once more. If they answered in the meantime, the follow-up does not leave.
+- The format between the app and your gateway is in [gateway.md](gateway.md), with a ready n8n workflow.
 
 ### Tables
 
@@ -421,4 +427,6 @@ The server checks once a minute what is due.
 | `employee_questions` | Questions for you and your answers |
 | `passed_on` | Roles and companies already judged |
 | `jobs`, `outreach`, `research`, `posts`, `shots` | The work itself |
+| `outreach_mail` | Emails received from companies you wrote to |
+| `do_not_contact` | Companies that asked to stop and addresses that bounced. Deleting a company does not remove it from here |
 | `settings` | Setup answers, customizations and facts about you |

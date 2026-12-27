@@ -18,7 +18,6 @@ export const outreach: EmployeeDefinition = {
       about: 'Finds up to five companies with a fresh, dated reason to write and drafts the first email.',
       days: ['tue', 'thu'],
       time: '08:00',
-      comingLater: 'Comes in a later part (Part 4: Client Outreach).',
     },
     {
       key: 'followups',
@@ -26,7 +25,6 @@ export const outreach: EmployeeDefinition = {
       about: 'Checks for replies first, then writes due follow-ups. Skips at zero cost when none are due.',
       days: ['mon', 'tue', 'wed', 'thu', 'fri'],
       time: '09:00',
-      comingLater: 'Comes in a later part (Part 4: Client Outreach).',
     },
     {
       key: 'scoreboard',
@@ -34,13 +32,19 @@ export const outreach: EmployeeDefinition = {
       about: 'Counts sent messages, replies, calls, and leads, and suggests one adjustment for next week.',
       days: ['fri'],
       time: '15:00',
-      comingLater: 'Comes in a later part (Part 4: Client Outreach).',
     },
   ],
   noteLimits: {
     ...COMMON_NOTE_LIMITS,
   },
   workTable: 'outreach',
+  setupNote: {
+    text: 'You are responsible for the email rules of every country you write to. In the United States every business email needs a true subject, a postal address and a way to stop. In the United Kingdom you may write to limited companies if you say who you are and how to stop, but most sole traders must agree first. This is a pointer, not legal advice.',
+    links: [
+      { label: 'US rules (FTC)', url: 'https://www.ftc.gov/business-guidance/resources/can-spam-act-compliance-guide-business' },
+      { label: 'UK rules (ICO)', url: 'https://ico.org.uk/for-organisations/direct-marketing-and-privacy-and-electronic-communications/business-to-business-marketing/' },
+    ],
+  },
   setupQuestions: [
     {
       key: 'target_group',
@@ -53,7 +57,7 @@ export const outreach: EmployeeDefinition = {
       key: 'countries',
       label: 'Which countries may it write to?',
       suggested: 'United States and United Kingdom (limited companies only in the UK).',
-      skipNote: 'Without this, outreach checks cannot verify local email rules for contacts.',
+      skipNote: 'Without this, every draft carries a warning to check the rules of that country first.',
     },
     {
       key: 'never_contact',
@@ -120,6 +124,19 @@ export const outreach: EmployeeDefinition = {
       suggested: '',
       skipNote: 'Without a postal address, outreach emails cannot be approved for sending.',
       multiline: true,
+    },
+    {
+      key: 'signature',
+      label: 'How do you sign your emails?',
+      suggested: '',
+      skipNote: 'Without this, emails are signed with your name only.',
+      multiline: true,
+    },
+    {
+      key: 'from_account',
+      label: 'Which of your email addresses sends them? (Only with a sending gateway.)',
+      suggested: '',
+      skipNote: 'Without this, your gateway uses its own default mailbox.',
     },
   ],
 };

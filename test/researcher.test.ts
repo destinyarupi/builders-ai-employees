@@ -818,7 +818,8 @@ test('empty watchlist skips with zero Claude calls, Run now deduplicates without
   assert.deepEqual(schedTick.started, ['researcher:research']);
   assert.equal(calls, 2);
 
-  const laterRes = await call<{ error: string }>('/api/employees/outreach/routines/prospects', { method: 'PATCH', body: { enabled: true } });
+  const careerRoutine = employees.getEmployee('career')?.routines.find((r) => r.comingLater)?.key || '';
+  const laterRes = await call<{ error: string }>('/api/employees/career/routines/' + careerRoutine, { method: 'PATCH', body: { enabled: true } });
   assert.equal(laterRes.status, 400);
   assert.match(laterRes.data.error, /later part/i);
 });

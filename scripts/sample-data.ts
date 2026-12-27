@@ -3,6 +3,7 @@
 // Usage:
 //   npm run sample:load
 //   npm run sample:clear
+import type { PoolClient } from 'pg';
 import * as db from '../src/db';
 import { errorMessage } from '../src/http';
 import * as settings from '../src/settings';
@@ -54,6 +55,151 @@ export async function clearSampleData(): Promise<{ removed: number }> {
     }
   });
   return { removed };
+}
+
+interface SampleCompany {
+  company: string;
+  contact: string;
+  role: string;
+  email: string;
+  site: string;
+  kind: 'complaint' | 'broken' | 'funding' | 'change';
+  reason: string;
+  quote: string;
+  daysAgo: number;
+  status: string;
+  next?: string;
+  hold?: string;
+  sentDaysAgo?: number;
+  followUps?: number;
+  dueInDays?: number;
+  repliedDaysAgo?: number;
+  callDaysAgo?: number;
+  wonDaysAgo?: number;
+  stopped?: boolean;
+  bounced?: boolean;
+  mail?: { kind: string; body: string };
+  draft?: {
+    step: 'first' | 'followup' | 'reply';
+    status: 'waiting' | 'unsure';
+    subject: string;
+    body: string;
+    flags?: string[];
+    previous?: { subject: string; body: string; recipient: string; note: string };
+    error?: string;
+  };
+}
+
+// One made-up company for every state an owner can meet on the page.
+const SAMPLE_COMPANIES: SampleCompany[] = [
+  {
+    company: 'Alder Street Bikes', contact: 'Tomas Reyes', role: 'Owner', email: 'tomas@alderstreet.example', site: 'https://alderstreet.example',
+    kind: 'complaint', reason: 'Two customers wrote that repair status calls go unanswered for days.', quote: 'Called four times to ask if my bike was ready.', daysAgo: 6, status: 'to_contact',
+    draft: {
+      step: 'first', status: 'waiting', subject: 'The unanswered repair calls',
+      body: 'Hi Tomas,\n\nA customer wrote last week that they called four times to ask if their bike was ready.\n\nI build small status pages that text people when a repair is done. A setup like that costs $400.\n\nShould I sketch one for your shop?',
+      flags: ['It names a price: "$400". Is that right?'],
+    },
+  },
+  {
+    company: 'Juniper Lane Bakery', contact: 'Priya Nair', role: 'Founder', email: 'priya@juniperlane.example', site: 'https://juniperlane.example',
+    kind: 'change', reason: 'They opened a second shop and take wholesale orders by phone.', quote: 'Our second shop on Mill Road is open.', daysAgo: 12, status: 'sent', sentDaysAgo: 5, followUps: 0,
+    next: 'First follow-up waits for you',
+    draft: {
+      step: 'followup', status: 'waiting', subject: 'Re: Wholesale orders for two shops',
+      body: 'Hi Priya,\n\nOne idea for the new shop: a single order form that splits the baking list per shop at 6 in the evening.\n\nI can show it with your own menu. Worth a look?',
+      previous: {
+        subject: 'Re: Wholesale orders for two shops', recipient: 'priya@juniperlane.example', note: 'Shorter, and say what they get.',
+        body: 'Hi Priya,\n\nI wanted to come back to my last email about the new shop and the wholesale orders that you take by phone.\n\nI can show it with your own menu. Worth a look?',
+      },
+    },
+  },
+  {
+    company: 'Brightwater Physio', contact: 'Owen Clarke', role: 'Practice manager', email: 'owen@brightwater.example', site: 'https://brightwater.example',
+    kind: 'broken', reason: 'The online intake form shows an error after the last step.', quote: 'Something went wrong. Please try again.', daysAgo: 4, status: 'to_contact',
+    next: 'Check if the first email arrived',
+    draft: {
+      step: 'first', status: 'unsure', subject: 'Your intake form stops at the last step',
+      body: 'Hi Owen,\n\nI filled in your intake form with test data and the last step shows an error, so the answers never leave the page.\n\nWant me to send a short clip of it?',
+      error: 'The gateway did not answer in time.',
+    },
+  },
+  {
+    company: 'Copperline Movers', contact: 'Dana Whitfield', role: 'Operations lead', email: 'dana@copperline.example', site: 'https://copperline.example',
+    kind: 'complaint', reason: 'Reviews mention quotes that arrive after the moving day.', quote: 'The quote came two days after we had moved.', daysAgo: 15, status: 'replied', sentDaysAgo: 8, followUps: 1, repliedDaysAgo: 1,
+    next: 'Decide: do they want you to stop?', hold: 'Their answer is not clear.',
+    mail: { kind: 'unclear', body: 'Not now, we are in the middle of a big move ourselves. Maybe stop by again in spring?' },
+  },
+  {
+    company: 'Fernhill Vets', contact: 'Grace Osei', role: 'Owner', email: 'grace@fernhill.example', site: 'https://fernhill.example',
+    kind: 'broken', reason: 'The emergency number on the contact page is out of date.', quote: 'Emergency line: see our old website.', daysAgo: 20, status: 'call', sentDaysAgo: 11, followUps: 1, repliedDaysAgo: 6, callDaysAgo: 2,
+    next: 'Prepare the call', mail: { kind: 'reply', body: 'Good catch, thank you. Can we talk on Thursday afternoon?' },
+  },
+  {
+    company: 'Oakmere Interiors', contact: 'Lena Fischer', role: 'Founder', email: 'lena@oakmere.example', site: 'https://oakmere.example',
+    kind: 'change', reason: 'They moved their catalog to a new shop system.', quote: 'Welcome to our new shop.', daysAgo: 40, status: 'won', sentDaysAgo: 30, followUps: 0, repliedDaysAgo: 28, callDaysAgo: 24, wonDaysAgo: 3,
+    next: 'Work together',
+  },
+  {
+    company: 'Pinecrest Tutors', contact: 'Samir Haddad', role: 'Director', email: 'samir@pinecrest.example', site: 'https://pinecrest.example',
+    kind: 'funding', reason: 'They received a grant to open evening classes.', quote: 'The grant lets us open evening classes.', daysAgo: 25, status: 'closed', sentDaysAgo: 14, followUps: 0, repliedDaysAgo: 13, stopped: true,
+    next: 'They asked you to stop', mail: { kind: 'stop', body: 'Please take us off your list.' },
+  },
+];
+
+async function addSampleCompanies(client: PoolClient): Promise<number> {
+  let added = 0;
+  const at = (daysAgo: number | undefined): string | null => (daysAgo === undefined ? null : isoOffset(-daysAgo, 9));
+  for (const c of SAMPLE_COMPANIES) {
+    const row = await client.query<{ id: number }>(
+      `INSERT INTO outreach (
+         company, title, contact, contact_role, email, email_source, url, source, status, reason, reason_kind, reason_on, reason_url, reason_quote,
+         next_step, hold, sent_on, last_sent_at, follow_up_count, due_at, replied_at, call_at, won_at, stopped, stopped_at, bounced, is_sample
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'Company website', $8, $9, $10, $11, $6, $12, $13, $14, $15::timestamptz::date, $15, $16, $17, $18, $19, $20, $21,
+         CASE WHEN $21 THEN $18::timestamptz END, $22, true)
+       RETURNING id`,
+      [
+        c.company, c.reason, c.contact, c.role, c.email, `${c.site}/about`, c.site, c.status, c.reason, c.kind, dayOffset(-c.daysAgo), c.quote,
+        c.next || null, c.hold || null, at(c.sentDaysAgo), c.followUps || 0, c.dueInDays === undefined ? null : dayOffset(c.dueInDays),
+        at(c.repliedDaysAgo), at(c.callDaysAgo), at(c.wonDaysAgo), Boolean(c.stopped), Boolean(c.bounced),
+      ],
+    );
+    added += 1;
+    const id = row.rows[0].id;
+    const sent: Array<[string, number]> = [];
+    if (c.sentDaysAgo !== undefined) {
+      sent.push(['first', c.sentDaysAgo + (c.followUps ? 4 : 0)]);
+      if (c.followUps) sent.push(['followup', c.sentDaysAgo]);
+    }
+    for (const [step, daysAgo] of sent) {
+      const body = `Hi ${c.contact.split(' ')[0]},\n\n${c.reason}\n\nShould I show you one way to fix it?`;
+      await client.query(
+        `INSERT INTO employee_drafts (employee, kind, step, target_table, target_id, recipient, account, subject, body, sent_text, status, sent_at, is_sample)
+         VALUES ('outreach', 'email', $1, 'outreach', $2, $3, 'Default mailbox', $4, $5, $5, 'sent', $6, true)`,
+        [step, id, c.email, step === 'first' ? `A note for ${c.company}` : `Re: A note for ${c.company}`, body, at(daysAgo)],
+      );
+      added += 1;
+    }
+    if (c.mail) {
+      await client.query(
+        `INSERT INTO outreach_mail (outreach_id, mail_ref, sender, subject, body, kind, answered, received_at) VALUES ($1, $2, $3, $4, $5, $6, false, $7)`,
+        [id, `sample-${id}`, c.email, `Re: A note for ${c.company}`, c.mail.body, c.mail.kind, at(c.repliedDaysAgo ?? 1)],
+      );
+    }
+    if (c.draft) {
+      const d = c.draft;
+      await client.query(
+        `INSERT INTO employee_drafts (employee, kind, step, target_table, target_id, recipient, account, subject, body, flags, previous, version, send_error, status, sources, is_sample)
+         VALUES ('outreach', 'email', $1, 'outreach', $2, $3, 'Default mailbox', $4, $5, $6::jsonb, $7::jsonb, $8, $9, $10, $11::jsonb, true)`,
+        [
+          d.step, id, c.email, d.subject, d.body, JSON.stringify(d.flags || []), d.previous ? JSON.stringify(d.previous) : null, d.previous ? 2 : 1, d.error || null, d.status,
+          JSON.stringify([{ url: `${c.site}/about`, label: c.company, note: c.quote }]),
+        ],
+      );
+      added += 1;
+    }
+  }
+  return added;
 }
 
 export async function loadSampleData(): Promise<{ added: number }> {
@@ -227,12 +373,12 @@ export async function loadSampleData(): Promise<{ added: number }> {
     );
     await client.query(
       `INSERT INTO employee_drafts (
-         employee, kind, target_table, target_id, recipient, account, subject, body, notes, sources, status, is_sample
-       ) VALUES ('outreach', 'email', 'outreach', $1, 'maya@northwind.example.com', 'Default mailbox', $2, $3, $4, $5::jsonb, 'waiting', true)`,
+         employee, kind, step, target_table, target_id, recipient, account, subject, body, notes, sources, status, is_sample
+       ) VALUES ('outreach', 'email', 'first', 'outreach', $1, 'maya@northwind.example.com', 'Default mailbox', $2, $3, $4, $5::jsonb, 'waiting', true)`,
       [
         oRow.rows[0].id,
         'Quick note about your booking button',
-        'Hi Maya,\n\nI clicked New Patient Appointment on northwind.example.com/book today and it returned a 404 page.\n\nWe fixed a similar broken booking handoff for a small clinic last quarter so requests land straight in their schedule.\n\nWould a 2-minute clip showing the broken link be useful?',
+        'Hi Maya,\n\nI clicked New Patient Appointment on northwind.example.com/book today and it returned a 404 page.\n\nI build and repair booking forms for small clinics, so I looked at what sits behind the button. The old page moved and the link stayed.\n\nWould a 2-minute clip showing the broken link be useful?',
         'Sample first email under 100 words. Footer and postal address are added on the server at approval time.',
         JSON.stringify([
           { url: 'https://northwind.example.com/book', label: 'northwind.example.com/book', note: 'Confirmed 404 on New Patient Appointment link' },
@@ -242,10 +388,10 @@ export async function loadSampleData(): Promise<{ added: number }> {
     );
     await client.query(
       `INSERT INTO employee_log (employee, kind, body, is_sample, at)
-       VALUES ('outreach', 'did', 'Drafted 1 sample first email to Northwind Dental Group (waiting for your approval).', true, $1)`,
+       VALUES ('outreach', 'did', 'Wrote 4 sample drafts and read the answers of 3 sample companies.', true, $1)`,
       [isoOffset(-1, 9)],
     );
-    added += 3;
+    added += 3 + (await addSampleCompanies(client));
 
     // 3. Career Manager sample job, passed-on role, waiting letter draft, question, and log
     const jRow = await client.query<{ id: number }>(

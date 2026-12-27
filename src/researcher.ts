@@ -1,30 +1,17 @@
 // Product Researcher domain tools, owner idea queue (tied to the run),
 // duplicate title checks, read_finding, watchlist updates that never overrule the owner,
 // decision actions (Build it / Later / No / Mark reviewed), and copyable build briefs.
-import type { CustomToolSpec } from './claude';
 import * as db from './db';
 import { HttpError } from './http';
 import {
   enforceBuildVerdictBar,
   parseOwnerResearchLimits,
   type ProofInput,
-  type ProofTracker,
   type VerifiedProofItem,
 } from './proof';
 import * as settings from './settings';
 import { ALL_FORUM_SOURCES, searchForums, type ForumSourceKey } from './sources';
-
-export interface ResearchToolContext {
-  chatId: number;
-  proof: ProofTracker;
-  markOutsideText: (source: string, content: string) => string;
-}
-
-export interface ResearchToolHandler {
-  spec: CustomToolSpec;
-  doing: (input: Record<string, unknown>) => string;
-  run: (input: Record<string, unknown>, ctx: ResearchToolContext) => Promise<string>;
-}
+import type { RoleToolHandler } from './tools';
 
 export interface OwnerIdeaItem {
   source: 'setup' | 'queue';
@@ -317,7 +304,7 @@ function requireFiveReportParts(fields: {
   }
 }
 
-export function buildResearcherTools(): Record<string, ResearchToolHandler> {
+export function buildResearcherTools(): Record<string, RoleToolHandler> {
   return {
     search_forums: {
       spec: {

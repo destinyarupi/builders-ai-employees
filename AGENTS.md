@@ -17,7 +17,7 @@ Core guarantees to protect on every change:
 
 - Strict TypeScript everywhere (`"strict": true` in both `tsconfig.json` and `tsconfig.public.json`), Node 22 in Docker (Node 20+ supported), Postgres 17, Docker Compose.
 - No web framework and no frontend framework.
-- Runtime dependencies are capped at two: `pg` and `@anthropic-ai/sdk` (added when the Claude engine is built). Ask the owner before adding a third.
+- Runtime dependencies are capped at two: `pg` and `@anthropic-ai/sdk`. Ask the owner before adding a third.
 - Compiled JavaScript goes into `dist/` (gitignored; Docker builds it automatically).
 
 Layout:
@@ -30,17 +30,26 @@ Layout:
 - `public/`: `app.html`, `app.ts`, `login.html`, `login.ts`, `brand.ts`, `theme.ts`, `styles.css`, `logo.svg`, and `avatars/*.svg`.
 - `scripts/sample-data.ts`: loads and clears `is_sample = true` rows without touching real records.
 - `docs/spec.md`: behaviour specification for each employee and the shared engine.
-- `test/app.test.ts`: integration tests using Node's built-in test runner against a throwaway Postgres 17 database.
+- `test/*.test.ts`: integration tests (`app`, `engine`, `researcher`, `outreach`) using Node's built-in test runner against a throwaway Postgres 17 database.
 
-Planned modules across upcoming parts (keep the same shape):
+Engine and employee modules:
 
 - `src/claude.ts`: the only file that calls Claude (`client.beta.messages.create`, own tool loop, no agent framework).
 - `src/spend.ts`: model pricing table (with checked date), per-call token/cost persistence, and monthly spending limit checked before every Claude call.
 - `src/engine.ts`: job queue, 40-step cap, append-only message history, 60,000-char tool result cap, colleague Q&A limit (max 3 per run, no chaining), restart recovery.
 - `src/clock.ts`: minute scheduler, once-a-day guarantee (including DST changes and restarts), 3-hour catch-up window, zero-cost skip when nothing is due.
 - `src/proof.ts`: tracks seen vs opened normalized URLs per run from tool results only.
-- `src/drafts.ts` and `src/gateway.ts`: SHA-256 approval fingerprint, atomic `waiting` -> `sending` update, per-send idempotency keys, `unsure` handling on timeouts, optional webhook gateway.
-- `src/sources/` and `staff/`: fixed-host public source fetchers (no open redirects, 6-hour cache) and prompt markdown files (`everyone.md`, `<employee>.md`, `skills/*.md`, `routines/*.md`).
+- `src/tools.ts`: the shared type for the tools of one employee.
+- `src/researcher.ts` and `src/sources/`: Product Researcher tools and fixed-host public source fetchers (no open redirects, 6-hour cache).
+- `src/drafts.ts`: every status change of a draft. SHA-256 approval fingerprint, atomic `waiting` -> `sending` update, `unsure` handling. An employee plugs in with a policy (what blocks a send, what to flag, what the final text is).
+- `src/gateway.ts`: the only file that calls the sending gateway. Every call ends as `ok`, `refused` or `unknown`; an unknown send is never retried. Format: `docs/gateway.md`.
+- `src/outreach.ts`: Client Outreach tools, limits, mailbox check, do-not-contact list and weekly numbers.
+- `src/mailsort.ts`: sorts one received email (reply, stop, unclear, out of office, bounce). When in doubt it says `unclear` and the owner decides.
+- `src/textchecks.ts`: checks on written text (length, links, prices, blanks, banned words, old reasons).
+- `staff/`: prompt markdown files (`everyone.md`, `<employee>.md`, `skills/*.md`, `routines/*.md`).
+- `docs/n8n-mail-gateway.json`: importable n8n workflow for the gateway. Keep it free of credentials, ids of real accounts and addresses.
+
+Not built yet: Career Manager tools (part 5), Social Media Manager tools and publishing (part 6).
 
 ## Adding a fifth employee
 

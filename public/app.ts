@@ -121,7 +121,15 @@
     setup_questions: SetupQuestion[];
     setup_answers: Record<string, string>;
     note_limits: Record<string, { maxChars: number; maxCount: number; label: string }>;
-    threads: Array<{ id: number; title: string; kind: string; is_sample: boolean; updated_at: string }>;
+    threads: Array<{
+      id: number;
+      title: string;
+      kind: string;
+      is_sample: boolean;
+      updated_at: string;
+      latest_status?: string | null;
+      chat_count?: number;
+    }>;
     chats: Array<{
       id: number;
       thread_id: number | null;
@@ -129,10 +137,14 @@
       question: string;
       answer: string | null;
       status: string;
+      steps: Array<{ label: string; at?: string }>;
+      live_status?: string | null;
       cost: number;
       error: string | null;
+      retried_by_id?: number | null;
       is_sample: boolean;
       asked_at: string;
+      finished_at?: string | null;
     }>;
     drafts: Array<{
       id: number;
@@ -178,7 +190,17 @@
   };
   let lastOverview: TeamOverview | null = null;
   let toastTimer: number | null = null;
+  let pollTimer: number | null = null;
+  let pollGen = 0;
   let initialRouteChecked = false;
+
+  function stopPolling(): void {
+    pollGen++;
+    if (pollTimer !== null) {
+      window.clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  }
 
   type Child = Node | string | number | null | undefined | false;
 
@@ -268,9 +290,10 @@
     }
   }
 
-  // Minimal safe Markdown renderer: bold (**...**), unordered lists (- ...), and https:// links only.
+  // Safe DOM-only Markdown renderer: headings, unordered/ordered lists, tables,
+  // inline code, bold, Markdown links, and bare https:// links. Never uses innerHTML.
   function appendInline(parent: HTMLElement, text: string): void {
-    const pattern = /(\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https:\/\/[^)\s]+\))/g;
+    const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https:\/\/[^)\s]+\)|https:\/\/[^\s<>]+)/g;
     let cursor = 0;
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(text)) !== null) {
@@ -278,13 +301,29 @@
         parent.append(document.createTextNode(text.slice(cursor, match.index)));
       }
       const token = match[0];
-      if (token.startsWith('**')) {
+      if (token.startsWith('`') && token.endsWith('`')) {
+        parent.append(el('code', undefined, token.slice(1, -1)));
+      } else if (token.startsWith('**') && token.endsWith('**')) {
         parent.append(el('strong', undefined, token.slice(2, -2)));
-      } else {
+      } else if (token.startsWith('[')) {
         const parts = /^\[([^\]]+)\]\((https:\/\/[^)\s]+)\)$/.exec(token);
         const href = parts ? safeHttps(parts[2]) : null;
         if (parts && href) {
           parent.append(el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, parts[1]));
+        } else {
+          parent.append(document.createTextNode(token));
+        }
+      } else {
+        let rawUrl = token;
+        let trail = '';
+        while (rawUrl.length > 8 && /[.,);:!?]$/.test(rawUrl)) {
+          trail = rawUrl.slice(-1) + trail;
+          rawUrl = rawUrl.slice(0, -1);
+        }
+        const href = safeHttps(rawUrl);
+        if (href) {
+          parent.append(el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, rawUrl));
+          if (trail) parent.append(document.createTextNode(trail));
         } else {
           parent.append(document.createTextNode(token));
         }
@@ -296,27 +335,120 @@
     }
   }
 
+  function splitTableRow(line: string): string[] {
+    const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+    return trimmed.split('|').map((cell) => cell.trim());
+  }
+
+  function isTableSeparator(line: string): boolean {
+    const trimmed = line.trim();
+    if (!trimmed.includes('-')) return false;
+    return /^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$/.test(trimmed);
+  }
+
   function renderProse(text: string): HTMLElement {
     const wrap = el('div', { class: 'prose' });
-    const blocks = String(text || '').trim().split(/\r?\n\s*\r?\n/).filter(Boolean);
-    for (const block of blocks) {
-      const lines = block.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      if (lines.length && lines.every((l) => l.startsWith('- '))) {
+    const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+    let i = 0;
+
+    while (i < lines.length) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) {
+        i++;
+        continue;
+      }
+
+      // Headings (#, ##, ###, ####)
+      const headMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+      if (headMatch) {
+        const tag = headMatch[1].length <= 2 ? 'h3' : 'h4';
+        const heading = el(tag);
+        appendInline(heading, headMatch[2].trim());
+        wrap.append(heading);
+        i++;
+        continue;
+      }
+
+      // Markdown table (header line + | --- | separator line + body rows)
+      if (trimmed.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+        const headerCells = splitTableRow(trimmed);
+        const theadRow = el('tr');
+        for (const cell of headerCells) {
+          const th = el('th');
+          appendInline(th, cell);
+          theadRow.append(th);
+        }
+        const tbody = el('tbody');
+        i += 2;
+        while (i < lines.length) {
+          const rowLine = lines[i].trim();
+          if (!rowLine || !rowLine.includes('|')) break;
+          const cells = splitTableRow(rowLine);
+          const tr = el('tr');
+          for (let c = 0; c < Math.max(headerCells.length, cells.length); c++) {
+            const td = el('td');
+            appendInline(td, cells[c] || '');
+            tr.append(td);
+          }
+          tbody.append(tr);
+          i++;
+        }
+        wrap.append(
+          el(
+            'div',
+            { class: 'prose-table-wrap' },
+            el('table', { class: 'prose-table' }, el('thead', undefined, theadRow), tbody),
+          ),
+        );
+        continue;
+      }
+
+      // Unordered list (- or * bullets)
+      if (/^[-*]\s+/.test(trimmed)) {
         const ul = el('ul');
-        for (const line of lines) {
+        while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
           const li = el('li');
-          appendInline(li, line.slice(2));
+          appendInline(li, lines[i].trim().replace(/^[-*]\s+/, ''));
           ul.append(li);
+          i++;
         }
         wrap.append(ul);
-      } else {
-        const p = el('p');
-        lines.forEach((line, idx) => {
-          if (idx > 0) p.append(document.createElement('br'));
-          appendInline(p, line);
-        });
-        wrap.append(p);
+        continue;
       }
+
+      // Ordered list (1. 2. ...)
+      if (/^\d+\.\s+/.test(trimmed)) {
+        const ol = el('ol');
+        while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+          const li = el('li');
+          appendInline(li, lines[i].trim().replace(/^\d+\.\s+/, ''));
+          ol.append(li);
+          i++;
+        }
+        wrap.append(ol);
+        continue;
+      }
+
+      // Regular paragraph (stops before blank lines, headings, lists, or tables)
+      const p = el('p');
+      let lineCount = 0;
+      while (i < lines.length) {
+        const cur = lines[i].trim();
+        if (
+          !cur ||
+          /^#{1,4}\s+/.test(cur) ||
+          /^[-*]\s+/.test(cur) ||
+          /^\d+\.\s+/.test(cur) ||
+          (cur.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
+        ) {
+          break;
+        }
+        if (lineCount > 0) p.append(document.createElement('br'));
+        appendInline(p, cur);
+        lineCount++;
+        i++;
+      }
+      wrap.append(p);
     }
     return wrap;
   }
@@ -996,7 +1128,8 @@
 
   /* 4. Employee detail page (Chats, Waiting on you, Routines, Memory, Activity) */
 
-  async function renderEmployee(id: string, requestedTab?: string): Promise<void> {
+  async function renderEmployee(id: string, requestedTab?: string, requestedSub?: string): Promise<void> {
+    stopPolling();
     const detail = await apiFetch<EmployeeDetail>(`/api/employees/${encodeURIComponent(id)}`);
     const tabs: Array<{ key: string; label: string }> = [
       { key: 'chats', label: 'Chats' },
@@ -1006,6 +1139,25 @@
       { key: 'activity', label: 'Activity' },
     ];
     let activeTab = tabs.some((t) => t.key === requestedTab) ? (requestedTab as string) : 'waiting';
+    let selectedThreadId: number | null = null;
+    if (requestedSub === 'new') {
+      selectedThreadId = null;
+    } else if (requestedSub && /^\d+$/.test(requestedSub)) {
+      selectedThreadId = Number(requestedSub);
+    } else if (requestedSub) {
+      // Allow status shortcuts like #employee/researcher/chats/working|done|failed for direct inspection.
+      const matchThread = detail.threads.find((t) => t.latest_status === requestedSub);
+      if (matchThread) {
+        selectedThreadId = matchThread.id;
+      } else {
+        const matchChat = detail.chats.find((c) => c.status === requestedSub && c.thread_id);
+        if (matchChat && matchChat.thread_id) selectedThreadId = matchChat.thread_id;
+      }
+    }
+    if (selectedThreadId === null && requestedSub !== 'new' && detail.threads.length > 0) {
+      selectedThreadId = detail.threads[0].id;
+    }
+    const loadedThreads = new Map<number, EmployeeDetail['chats']>();
 
     function openDraftDrawer(d: EmployeeDetail['drafts'][number]): void {
       const facts = el(
@@ -1248,19 +1400,208 @@
     }
 
     function drawTab(host: HTMLElement): void {
+      stopPolling();
       clear(host);
 
       if (activeTab === 'chats') {
-        const card = el('div', { class: 'card' });
-        card.append(
-          el('div', { class: 'card__head' }, el('h2', undefined, 'Chats'), el('span', { class: 'muted' }, 'Live chat runs are added in Part 2.')),
+        const threadPills = new Map<number, HTMLElement>();
+
+        function threadStatusInfo(status: string | null | undefined): { cls: string; text: string } {
+          if (status === 'failed') return { cls: 'pill pill--err', text: 'Failed' };
+          if (status === 'working') return { cls: 'pill pill--wait', text: 'Working' };
+          if (status === 'queued') return { cls: 'pill pill--wait', text: 'Queued' };
+          return { cls: 'pill pill--idle', text: 'Done' };
+        }
+
+        function chatSignature(ch: EmployeeDetail['chats'][number]): string {
+          const stepLabels = Array.isArray(ch.steps) ? ch.steps.map((s) => s.label).join('|') : '';
+          return [
+            ch.status,
+            ch.live_status || '',
+            stepLabels,
+            String(ch.cost),
+            String(ch.retried_by_id || ''),
+            String((ch.answer || '').length),
+            ch.error || '',
+          ].join('::');
+        }
+
+        function buildChatTurn(ch: EmployeeDetail['chats'][number], activeThreadId: number | null): HTMLElement {
+          const turn = el('div', {
+            class: 'chat-turn',
+            'data-chat-id': String(ch.id),
+            'data-sig': chatSignature(ch),
+          });
+          turn.append(
+            el(
+              'div',
+              { class: 'chat-bubble chat-bubble--owner' },
+              el('div', { class: 'chat-bubble__head' }, el('strong', undefined, 'You'), el('span', undefined, fmtDateTime(ch.asked_at))),
+              renderProse(ch.question),
+            ),
+          );
+
+          const stepItems = Array.isArray(ch.steps) ? ch.steps : [];
+
+          if (ch.status === 'working' || ch.status === 'queued') {
+            const liveText = ch.live_status || stepItems[stepItems.length - 1]?.label || (ch.status === 'queued' ? 'Waiting in queue...' : 'Working...');
+            const stepList = stepItems.length
+              ? el('ul', { class: 'chat-steps' }, ...stepItems.map((s) => el('li', undefined, s.label)))
+              : null;
+            turn.append(
+              el(
+                'div',
+                { class: 'chat-bubble chat-bubble--working' },
+                el(
+                  'div',
+                  { class: 'chat-bubble__head' },
+                  el('span', { class: 'chat-live' }, el('span', { class: 'chat-dot', 'aria-hidden': 'true' }), liveText),
+                  el('span', { class: 'pill pill--wait' }, ch.status === 'queued' ? 'Queued' : 'Working'),
+                ),
+                stepList,
+                ch.cost > 0
+                  ? el('div', { class: 'chat-bubble__foot' }, el('span', undefined, `Cost so far: ${fmtMoney(ch.cost)}`, samplePill(ch.is_sample)))
+                  : null,
+              ),
+            );
+          } else if (ch.status === 'failed') {
+            const stepsFold = stepItems.length
+              ? el(
+                  'details',
+                  { class: 'chat-steps-fold' },
+                  el('summary', undefined, `Steps before stopping (${stepItems.length})`),
+                  el('ul', { class: 'chat-steps' }, ...stepItems.map((s) => el('li', undefined, s.label))),
+                )
+              : null;
+            const retryAction: Child = ch.retried_by_id
+              ? el('span', { class: 'muted' }, 'Retried')
+              : (() => {
+                  const retryBtn = el(
+                    'button',
+                    {
+                      type: 'button',
+                      class: 'btn btn--primary btn--sm',
+                      onClick: async () => {
+                        if (retryBtn.disabled) return;
+                        retryBtn.disabled = true;
+                        retryBtn.textContent = 'Retrying...';
+                        try {
+                          await apiFetch(`/api/employees/${encodeURIComponent(id)}/chats/${ch.id}/retry`, {
+                            method: 'POST',
+                            body: {},
+                          });
+                          showToast('Queued a retry.');
+                          await renderEmployee(id, 'chats', activeThreadId ? String(activeThreadId) : undefined);
+                        } catch (err) {
+                          const msg = err instanceof Error ? err.message : 'Could not retry.';
+                          showToast(msg, true);
+                          if (!/already retried/i.test(msg)) {
+                            retryBtn.disabled = false;
+                            retryBtn.textContent = 'Try again';
+                          } else {
+                            retryBtn.textContent = 'Retried';
+                          }
+                        }
+                      },
+                    },
+                    'Try again',
+                  );
+                  return retryBtn;
+                })();
+            turn.append(
+              el(
+                'div',
+                { class: 'chat-bubble chat-bubble--failed' },
+                el(
+                  'div',
+                  { class: 'chat-bubble__head' },
+                  el('strong', undefined, `${detail.display_name} stopped`),
+                  el('span', { class: 'pill pill--err' }, 'Failed'),
+                ),
+                el('p', { class: 'error' }, ch.error || 'This run failed. Press Try again.'),
+                stepsFold,
+                el(
+                  'div',
+                  { class: 'chat-bubble__foot' },
+                  el('span', undefined, `Cost recorded: ${fmtMoney(ch.cost)}`, samplePill(ch.is_sample)),
+                  retryAction,
+                ),
+              ),
+            );
+          } else {
+            const stepsFold = stepItems.length
+              ? el(
+                  'details',
+                  { class: 'chat-steps-fold' },
+                  el('summary', undefined, `Steps (${stepItems.length})`),
+                  el('ul', { class: 'chat-steps' }, ...stepItems.map((s) => el('li', undefined, s.label))),
+                )
+              : null;
+            turn.append(
+              el(
+                'div',
+                { class: 'chat-bubble' },
+                el(
+                  'div',
+                  { class: 'chat-bubble__head' },
+                  el('strong', undefined, detail.display_name, samplePill(ch.is_sample)),
+                  el('span', undefined, fmtDateTime(ch.finished_at || ch.asked_at)),
+                ),
+                renderProse(ch.answer || ''),
+                stepsFold,
+                el(
+                  'div',
+                  { class: 'chat-bubble__foot' },
+                  el('span', undefined, `Run cost: ${fmtMoney(ch.cost)}`),
+                  el('span', { class: 'pill pill--active' }, 'Done'),
+                ),
+              ),
+            );
+          }
+          return turn;
+        }
+
+        function chatsForThread(tid: number): EmployeeDetail['chats'] {
+          const cached = loadedThreads.get(tid);
+          if (cached) return cached;
+          return detail.chats.filter((c) => c.thread_id === tid).sort((a, b) => a.id - b.id);
+        }
+
+        const layout = el('div', { class: 'chat-layout' });
+
+        // Left: Thread list
+        const sidebar = el('aside', { class: 'card chat-sidebar' });
+        sidebar.append(
+          el(
+            'div',
+            { class: 'card__head' },
+            el('h2', undefined, 'Threads'),
+            el(
+              'button',
+              {
+                type: 'button',
+                class: 'btn btn--primary btn--sm',
+                onClick: () => {
+                  selectedThreadId = null;
+                  drawTab(host);
+                },
+              },
+              'New chat',
+            ),
+          ),
         );
-        if (!detail.threads.length && !detail.chats.length) {
-          card.append(el('div', { class: 'empty--box' }, el('h3', undefined, 'No chats yet'), el('p', { class: 'muted' }, 'Once the Claude engine is added in Part 2, your threads and live run steps appear here.')));
+
+        if (!detail.threads.length) {
+          sidebar.append(el('p', { class: 'empty' }, 'No chats yet. Start one on the right.'));
         } else {
-          const list = el('ul', { class: 'rows' });
-          for (const ch of detail.chats) {
-            list.append(
+          const tList = el('ul', { class: 'chat-threads' });
+          for (const t of detail.threads) {
+            const tChats = chatsForThread(t.id);
+            const fallbackStatus = tChats[tChats.length - 1]?.status;
+            const info = threadStatusInfo(t.latest_status || fallbackStatus);
+            const pill = el('span', { class: info.cls }, info.text);
+            threadPills.set(t.id, pill);
+            tList.append(
               el(
                 'li',
                 undefined,
@@ -1268,40 +1609,221 @@
                   'button',
                   {
                     type: 'button',
-                    class: 'row',
-                    onClick: () =>
-                      openDrawer(
-                        ch.question.slice(0, 80),
-                        [
-                          el(
-                            'dl',
-                            { class: 'facts' },
-                            el('div', undefined, el('dt', undefined, 'Status'), el('dd', undefined, ch.status)),
-                            el('div', undefined, el('dt', undefined, 'Asked'), el('dd', undefined, fmtDateTime(ch.asked_at))),
-                            el('div', undefined, el('dt', undefined, 'Cost'), el('dd', undefined, fmtMoney(ch.cost))),
-                          ),
-                          el('h3', undefined, 'Prompt'),
-                          renderProse(ch.question),
-                          ch.answer ? el('h3', undefined, 'Reply') : null,
-                          ch.answer ? renderProse(ch.answer) : null,
-                          ch.error ? el('p', { class: 'error' }, ch.error) : null,
-                        ],
-                      ),
+                    class: 'chat-thread-btn',
+                    'aria-current': selectedThreadId === t.id ? 'true' : undefined,
+                    onClick: () => {
+                      selectedThreadId = t.id;
+                      drawTab(host);
+                    },
                   },
-                  el(
-                    'div',
-                    { class: 'row__main' },
-                    el('strong', undefined, ch.question, samplePill(ch.is_sample)),
-                    el('span', { class: 'row__sub' }, ch.answer ? ch.answer.slice(0, 140) : ch.status),
-                  ),
-                  el('div', { class: 'row__side' }, fmtMoney(ch.cost), el('div', undefined, fmtDate(ch.asked_at))),
+                  el('strong', undefined, t.title, samplePill(t.is_sample)),
+                  el('div', { class: 'chat-thread-meta' }, pill, el('span', undefined, fmtDate(t.updated_at))),
                 ),
               ),
             );
           }
-          card.append(list);
+          sidebar.append(tList);
         }
-        host.append(card);
+
+        // Right: Conversation stream + composer (composer is never wiped during live polling)
+        const mainCard = el('section', { class: 'card chat-main' });
+        const activeThread = detail.threads.find((t) => t.id === selectedThreadId) || null;
+        const initialChats = activeThread ? chatsForThread(activeThread.id) : [];
+
+        mainCard.append(
+          el(
+            'div',
+            { class: 'card__head' },
+            el('h2', undefined, activeThread ? activeThread.title : `New chat with ${detail.display_name}`),
+            activeThread ? samplePill(activeThread.is_sample) : null,
+          ),
+        );
+
+        const pollWarn = el('div', { class: 'chat-poll-warn', role: 'status', hidden: true }, 'Connection lost, trying again...');
+        const stream = el('div', { class: 'chat-stream' });
+
+        function syncStream(chats: EmployeeDetail['chats'], tid: number | null): void {
+          if (!chats.length) {
+            clear(stream);
+            stream.append(
+              el(
+                'div',
+                { class: 'empty--box' },
+                el('h3', undefined, `Ask ${detail.display_name} anything`),
+                el('p', { class: 'muted' }, 'Runs execute in the background, show live steps, save notes to memory, and stop before your monthly limit.'),
+              ),
+            );
+            return;
+          }
+
+          // Remove empty-state box if present when real chats arrive.
+          if (stream.querySelector('.empty--box')) {
+            clear(stream);
+          }
+
+          const existingById = new Map<number, HTMLElement>();
+          for (const node of Array.from(stream.querySelectorAll<HTMLElement>('.chat-turn[data-chat-id]'))) {
+            existingById.set(Number(node.dataset.chatId), node);
+          }
+
+          for (const ch of chats) {
+            const sig = chatSignature(ch);
+            const existing = existingById.get(ch.id);
+            if (existing) {
+              if (existing.dataset.sig !== sig) {
+                const wasStepsOpen = existing.querySelector('details.chat-steps-fold')?.hasAttribute('open') ?? false;
+                const replacement = buildChatTurn(ch, tid);
+                if (wasStepsOpen) {
+                  replacement.querySelector('details.chat-steps-fold')?.setAttribute('open', '');
+                }
+                existing.replaceWith(replacement);
+              }
+            } else {
+              stream.append(buildChatTurn(ch, tid));
+            }
+          }
+
+          if (tid !== null) {
+            const latest = chats[chats.length - 1];
+            const pill = threadPills.get(tid);
+            if (pill && latest) {
+              const info = threadStatusInfo(latest.status);
+              pill.className = info.cls;
+              pill.textContent = info.text;
+            }
+            const tEntry = detail.threads.find((t) => t.id === tid);
+            if (tEntry && latest) tEntry.latest_status = latest.status;
+          }
+        }
+
+        const needsFullThreadFetch = Boolean(
+          activeThread &&
+            !loadedThreads.has(activeThread.id) &&
+            (initialChats.length === 0 || (activeThread.chat_count !== undefined && initialChats.length < activeThread.chat_count)),
+        );
+
+        if (needsFullThreadFetch) {
+          stream.append(el('p', { class: 'empty' }, 'Loading chat history...'));
+        } else {
+          syncStream(initialChats, activeThread ? activeThread.id : null);
+        }
+
+        mainCard.append(pollWarn, stream);
+
+        // Composer form
+        const msgInput = el('textarea', {
+          id: 'chat-input',
+          rows: '3',
+          placeholder: `Ask ${detail.display_name} something...`,
+        });
+        const sendBtn = el('button', { type: 'submit', class: 'btn btn--primary' }, 'Send');
+        const composer = el(
+          'form',
+          {
+            class: 'chat-composer',
+            onSubmit: async (ev) => {
+              ev.preventDefault();
+              const text = msgInput.value.trim();
+              if (!text) return;
+              sendBtn.disabled = true;
+              sendBtn.textContent = 'Sending...';
+              try {
+                const res = await apiFetch<{ thread: { id: number } }>(`/api/employees/${encodeURIComponent(id)}/chats`, {
+                  method: 'POST',
+                  body: {
+                    thread_id: selectedThreadId || undefined,
+                    message: text,
+                  },
+                });
+                msgInput.value = '';
+                await renderEmployee(id, 'chats', String(res.thread.id));
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : 'Could not send message.', true);
+                sendBtn.disabled = false;
+                sendBtn.textContent = 'Send';
+              }
+            },
+          },
+          el('label', { for: 'chat-input', class: 'visually-hidden' }, `Message ${detail.display_name}`),
+          msgInput,
+          el(
+            'div',
+            { class: 'chat-composer__bar' },
+            el(
+              'span',
+              { class: 'muted' },
+              detail.claude_configured
+                ? `Monthly spend: ${fmtMoney(detail.month_cost)} · Limit: ${fmtMoney(detail.monthly_limit)}`
+                : 'Set ANTHROPIC_API_KEY=... in .env and restart to send messages.',
+            ),
+            sendBtn,
+          ),
+        );
+        mainCard.append(composer);
+
+        layout.append(sidebar, mainCard);
+        host.append(layout);
+
+        const myGen = pollGen;
+        const backoffMs = [2000, 3500, 5000, 8000, 10000];
+        let consecutiveErrors = 0;
+
+        function schedulePoll(tid: number, delayMs: number): void {
+          if (myGen !== pollGen) return;
+          pollTimer = window.setTimeout(async () => {
+            if (myGen !== pollGen) return;
+            try {
+              const latest = await apiFetch<{ chats: EmployeeDetail['chats'] }>(
+                `/api/employees/${encodeURIComponent(id)}/threads/${tid}`,
+              );
+              if (myGen !== pollGen) return;
+              consecutiveErrors = 0;
+              pollWarn.hidden = true;
+              loadedThreads.set(tid, latest.chats);
+              const otherChats = detail.chats.filter((c) => c.thread_id !== tid);
+              detail.chats = [...otherChats, ...latest.chats];
+              syncStream(latest.chats, tid);
+              const stillActive = latest.chats.some(
+                (c) => !c.is_sample && (c.status === 'working' || c.status === 'queued'),
+              );
+              if (stillActive) schedulePoll(tid, 1200);
+            } catch {
+              if (myGen !== pollGen) return;
+              consecutiveErrors++;
+              if (consecutiveErrors >= 3) {
+                pollWarn.hidden = false;
+              }
+              const wait = backoffMs[Math.min(consecutiveErrors - 1, backoffMs.length - 1)];
+              schedulePoll(tid, wait);
+            }
+          }, delayMs);
+        }
+
+        if (activeThread) {
+          const tid = activeThread.id;
+          if (needsFullThreadFetch) {
+            void apiFetch<{ chats: EmployeeDetail['chats'] }>(`/api/employees/${encodeURIComponent(id)}/threads/${tid}`)
+              .then((latest) => {
+                if (myGen !== pollGen) return;
+                loadedThreads.set(tid, latest.chats);
+                const otherChats = detail.chats.filter((c) => c.thread_id !== tid);
+                detail.chats = [...otherChats, ...latest.chats];
+                syncStream(latest.chats, tid);
+                const hasLive = latest.chats.some((c) => !c.is_sample && (c.status === 'working' || c.status === 'queued'));
+                if (hasLive) schedulePoll(tid, 1200);
+              })
+              .catch(() => {
+                if (myGen !== pollGen) return;
+                clear(stream);
+                stream.append(el('p', { class: 'error' }, 'Could not load this thread. Try opening it again.'));
+              });
+          } else {
+            const hasLiveRealRun = initialChats.some((c) => !c.is_sample && (c.status === 'working' || c.status === 'queued'));
+            if (hasLiveRealRun) {
+              schedulePoll(tid, 1200);
+            }
+          }
+        }
         return;
       }
 
@@ -1982,8 +2504,9 @@
         await renderEmployeeStart(parts[1]);
       } else if (section === 'employee' && parts[1]) {
         updateSidebar(overview, `employee/${parts[1]}`);
-        await renderEmployee(parts[1], parts[2]);
+        await renderEmployee(parts[1], parts[2], parts[3]);
       } else {
+        stopPolling();
         updateSidebar(overview, 'team');
         renderTeam(overview);
       }

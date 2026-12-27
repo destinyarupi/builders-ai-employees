@@ -3,6 +3,7 @@
 // Zero npm dependencies: uses Node 22 built-in fetch and WebSocket.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const BASE_URL = process.env.SCREENSHOT_URL || 'http://127.0.0.1:3000';
@@ -10,6 +11,7 @@ const PASSWORD = process.env.DASHBOARD_PASSWORD || '';
 const OUT_DIR = process.env.SCREENSHOT_DIR || 'screenshots';
 const CHROME = process.env.CHROME_BIN || 'google-chrome';
 const PORT = 9223;
+const PROFILE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'bae-chrome-'));
 
 if (!PASSWORD) {
   console.error('DASHBOARD_PASSWORD is required');
@@ -22,8 +24,8 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-async function waitForDevTools() {
-  for (let i = 0; i < 40; i++) {
+async function waitForDevTools(stderrBuf) {
+  for (let i = 0; i < 120; i++) {
     try {
       const res = await fetch(`http://127.0.0.1:${PORT}/json/list`);
       if (res.ok) {
@@ -36,7 +38,7 @@ async function waitForDevTools() {
     }
     await sleep(250);
   }
-  throw new Error('Headless Chrome DevTools endpoint did not come up');
+  throw new Error(`Headless Chrome DevTools endpoint did not come up. stderr: ${stderrBuf.join('').slice(-500)}`);
 }
 
 class CdpClient {
@@ -65,6 +67,7 @@ class CdpClient {
 }
 
 async function main() {
+  const stderrBuf = [];
   const chrome = spawn(
     CHROME,
     [
@@ -72,15 +75,17 @@ async function main() {
       '--no-sandbox',
       '--disable-gpu',
       '--disable-dev-shm-usage',
+      `--user-data-dir=${PROFILE_DIR}`,
       `--remote-debugging-port=${PORT}`,
       '--window-size=1440,900',
       'about:blank',
     ],
-    { stdio: 'ignore' },
+    { stdio: ['ignore', 'ignore', 'pipe'] },
   );
+  chrome.stderr?.on('data', (chunk) => stderrBuf.push(String(chunk)));
 
   try {
-    const wsUrl = await waitForDevTools();
+    const wsUrl = await waitForDevTools(stderrBuf);
     const ws = new WebSocket(wsUrl);
     await new Promise((resolve, reject) => {
       ws.addEventListener('open', resolve, { once: true });
@@ -139,7 +144,8 @@ async function main() {
     `);
     await sleep(1500);
 
-    // 2. Capture Team (light, dark, phone, wide), Employee, Setup, and Settings.
+    // 2. Capture Team (light, dark, phone, wide), Employee, Setup, Settings,
+    // and sample running, finished, and failed chats (light, dark, phone).
     await snap('team-light-1440.png', 1440, 900, '#team', 'light');
     await snap('team-dark-1440.png', 1440, 900, '#team', 'dark');
     await snap('team-phone-390.png', 390, 844, '#team', 'light');
@@ -148,9 +154,27 @@ async function main() {
     await snap('setup-light-1440.png', 1440, 900, '#setup', 'light');
     await snap('settings-dark-1440.png', 1440, 900, '#settings', 'dark');
 
+    await snap('chat-running-light-1440.png', 1440, 900, '#employee/researcher/chats/working', 'light');
+    await snap('chat-running-dark-1440.png', 1440, 900, '#employee/researcher/chats/working', 'dark');
+    await snap('chat-running-phone-390.png', 390, 844, '#employee/researcher/chats/working', 'light');
+
+    await snap('chat-finished-light-1440.png', 1440, 900, '#employee/researcher/chats/done', 'light');
+    await snap('chat-finished-dark-1440.png', 1440, 900, '#employee/researcher/chats/done', 'dark');
+    await snap('chat-finished-phone-390.png', 390, 844, '#employee/researcher/chats/done', 'light');
+
+    await snap('chat-failed-light-1440.png', 1440, 900, '#employee/researcher/chats/failed', 'light');
+    await snap('chat-failed-dark-1440.png', 1440, 900, '#employee/researcher/chats/failed', 'dark');
+    await snap('chat-failed-phone-390.png', 390, 844, '#employee/researcher/chats/failed', 'light');
+
     ws.close();
   } finally {
     chrome.kill('SIGTERM');
+    await sleep(300);
+    try {
+      fs.rmSync(PROFILE_DIR, { recursive: true, force: true });
+    } catch {
+      // Ignore transient Chrome profile lock on teardown.
+    }
   }
 }
 

@@ -7,7 +7,7 @@ export const social: EmployeeDefinition = {
   shortRole: 'Post ideas, drafts in your voice, and weekly trends',
   whatItBrings: 'Post ideas and drafts in your voice, weekly trends',
   whatOwnerDoes: 'Approve each post',
-  avatar: '/avatars/social.svg',
+  avatar: '/avatars/social.webp',
   needsAccounts: 'Works with Copy and "I sent it" right away. Paste writing samples to build your voice file, and connect an optional gateway to publish.',
   skills: ['ideas', 'post', 'voice'],
   tools: ['read_updates', 'save_post', 'save_shot', 'save_trend', 'compare_edits'],

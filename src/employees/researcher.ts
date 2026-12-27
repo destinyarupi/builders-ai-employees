@@ -7,7 +7,7 @@ export const researcher: EmployeeDefinition = {
   shortRole: 'Weekly problems with proof and a build plan',
   whatItBrings: 'One problem worth solving each week, with proof and a build brief',
   whatOwnerDoes: 'Build it, later, or no',
-  avatar: '/avatars/researcher.svg',
+  avatar: '/avatars/researcher.webp',
   recommendedFirst: true,
   needsAccounts: 'No outside accounts needed. Reads official public APIs (Hacker News and Stack Exchange) and searches the web.',
   skills: ['problem-research'],

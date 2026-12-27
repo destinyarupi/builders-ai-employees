@@ -6,6 +6,9 @@
 import type { PoolClient } from 'pg';
 import * as db from '../src/db';
 import { errorMessage } from '../src/http';
+import { totalOf } from '../src/career';
+import type { ScorePart } from '../src/career';
+import * as resumes from '../src/resume';
 import * as settings from '../src/settings';
 
 function dayOffset(days: number): string {
@@ -25,6 +28,7 @@ const SAMPLE_TABLES = [
   'research',
   'outreach',
   'jobs',
+  'resumes',
   'passed_on',
   'employee_questions',
   'employee_drafts',
@@ -55,6 +59,196 @@ export async function clearSampleData(): Promise<{ removed: number }> {
     }
   });
   return { removed };
+}
+
+const SAMPLE_RESUME: { header: resumes.ResumeHeader; entries: resumes.ResumeEntry[] } = {
+  header: { name: 'Alex Morgan', email: 'alex@morgan.example.com', phone: null, place: 'Remote', links: ['morgan.example.com'] },
+  entries: [
+    {
+      section: 'job', title: 'Full Stack Developer', company: 'Juniper Street Studio', place: 'Remote', dates: '2023 to 2026',
+      lines: [
+        'Built 6 internal tools in TypeScript and Node.js for clinics and shops, each with its own Postgres database.',
+        'Moved 4 client apps from hand-made servers to Docker Compose, with a health check and daily backups.',
+        'Wrote the integration tests that run on GitHub Actions before every release.',
+        'Cut the load time of the busiest report from 9 seconds to under 1 with two Postgres indexes.',
+        'Showed clients a working version every Friday and changed it with them on the call.',
+      ].map((text) => ({ text })),
+    },
+    {
+      section: 'job', title: 'Support Engineer', company: 'Oakline Hosting', place: 'Remote', dates: '2020 to 2023',
+      lines: [
+        'Answered about 30 customer tickets a day and wrote the fix into the help pages.',
+        'Built a small Python script that sorted new tickets and saved the team an hour each morning.',
+        'Took part in the weekend shift that watched 200 servers.',
+        'Trained 3 new colleagues.',
+      ].map((text) => ({ text })),
+    },
+    {
+      section: 'project', title: 'Open source booking form', company: null, place: null, dates: '2025',
+      lines: ['Published a booking form without a framework, written in TypeScript.', 'Answers every issue within two days.', 'Added keyboard control and screen reader labels to every field.'].map((text) => ({ text })),
+    },
+    { section: 'education', title: 'BSc Computer Science', company: 'Example State University', place: null, dates: '2016 to 2020', lines: [{ text: 'Final project: a timetable planner for 12 schools.' }] },
+    { section: 'skills', title: 'Skills', company: null, place: null, dates: null, lines: [{ text: 'TypeScript, Node.js, Postgres, SQL, Docker, GitHub Actions, Python, HTML, CSS' }] },
+  ],
+};
+
+type SampleParts = Record<ScorePart, { score: number; why: string }>;
+
+interface SampleJob {
+  company: string;
+  title: string;
+  site: string;
+  source: string;
+  pay: string | null;
+  place: string;
+  postedDaysAgo: number;
+  status: string;
+  parts: SampleParts;
+  gap: string;
+  why?: string;
+  next: string;
+  contact?: { name: string; role: string; email: string };
+  appliedDaysAgo?: number;
+  dueInDays?: number;
+  prepared?: boolean;
+  resume?: { headline: string; summary: string };
+  mail?: { subject: string; body: string };
+  drafts?: Array<{ kind: string; step?: string; subject?: string; body: string; notes?: string; flags?: string[] }>;
+}
+
+const parts = (resume: [number, string], role: [number, string], pay: [number, string], warnings: [number, string], culture: [number, string]): SampleParts => {
+  const one = ([score, why]: [number, string]): { score: number; why: string } => ({ score, why });
+  return { resume: one(resume), role: one(role), pay: one(pay), warnings: one(warnings), culture: one(culture) };
+};
+
+const SAMPLE_JOBS: SampleJob[] = [
+  {
+    company: 'Cedar Ridge Software', title: 'Full Stack TypeScript Engineer', site: 'https://cedarridge.example.com', source: 'Sample board',
+    pay: '$95,000 to $115,000 a year', place: 'Remote, worldwide', postedDaysAgo: 3, status: 'saved', prepared: true,
+    parts: parts(
+      [4, 'TypeScript, Node.js, Postgres and Docker are all proven. Kubernetes is not.'],
+      [5, 'The whole week is internal tools for customers, the work you do now.'],
+      [4, 'The lower end is what you ask for.'],
+      [5, 'Named team, clear duties, clear steps.'],
+      [3, 'Nothing public about how they work.'],
+    ),
+    gap: 'They would like some Kubernetes. Your lines show Docker Compose only.',
+    next: 'Check it, submit the form yourself, then press I applied.',
+    resume: {
+      headline: 'Full Stack Developer, TypeScript and Postgres',
+      summary: 'Builds internal tools that people use every day, from the database to the page. Tests run before every release, and clients see a working version every week.',
+    },
+    drafts: [
+      {
+        kind: 'letter',
+        body: 'Hello Jordan,\n\nYour post says the hard part is not the code but the ten people who each keep their own spreadsheet. That is the part I like.\n\nAt Juniper Street Studio I built 6 internal tools in TypeScript and Node.js, each on its own Postgres database. Clients saw a working version every Friday, and we changed it together on the call. One report took 9 seconds to load. Two indexes brought it under 1.\n\nYou mention Kubernetes. I have not run it. I package every app with Docker Compose, with a health check and daily backups, and I would learn yours in the first weeks.\n\nI can talk any afternoon this week.',
+        notes: 'Be ready for a question about Kubernetes. The name Jordan Patel is from the post.',
+      },
+      {
+        kind: 'answers',
+        body: 'Why do you want to work here?\nYou build tools for people who are tired of spreadsheets, and you let them try it early. I have worked that way for three years.\n\nAre you authorized to work in your country without sponsorship?\nYes\n\nWhen could you start?\nYour call',
+        flags: ['Only you can answer: "When could you start?"', 'Check this one yourself: "Are you authorized to work in your country without sponsorship?"'],
+      },
+    ],
+    contact: { name: 'Jordan Patel', role: 'Head of Engineering', email: 'jordan@cedarridge.example.com' },
+  },
+  {
+    company: 'Lantern Clinics', title: 'Internal Tools Developer', site: 'https://lantern.example.com', source: 'Sample board',
+    pay: null, place: 'Remote, Europe and Africa', postedDaysAgo: 1, status: 'saved',
+    parts: parts([4, 'All must-haves but one are proven.'], [4, 'Mostly building, some support.'], [3, 'The post does not say the pay.'], [5, 'None seen.'], [4, 'Four-day week, written in the post.']),
+    gap: 'They ask for health care experience. Your clinic tools come close.', next: 'Press Prepare it, or wait for the next morning.',
+  },
+  {
+    company: 'Fernway Logistics', title: 'Backend Developer', site: 'https://fernway.example.com', source: 'Sample board',
+    pay: '$50 an hour', place: 'Remote, worldwide', postedDaysAgo: 12, status: 'applied', prepared: true, appliedDaysAgo: 8, dueInDays: 0,
+    parts: parts([4, 'Node.js and Postgres are proven, message queues are not.'], [4, 'APIs all day.'], [5, 'Above what you ask.'], [4, 'The team size is not said.'], [3, 'Unknown.']),
+    gap: 'Message queues.', next: 'You applied. A follow-up is written after 5 working days without an answer.',
+    contact: { name: 'Priya Shah', role: 'Recruiter', email: 'priya@fernway.example.com' },
+    drafts: [
+      {
+        kind: 'email', step: 'followup', subject: 'Backend Developer, my application',
+        body: 'Hi Priya,\n\nI applied for the Backend Developer role last week. One thing I left out: the slowest report at my last job went from 9 seconds to under 1 with two Postgres indexes, and your post talks about slow tracking pages.\n\nIs that still the first problem for the new person?',
+      },
+    ],
+  },
+  {
+    company: 'Blue Harbor Labs', title: 'Product Engineer', site: 'https://blueharbor.example.com', source: 'Sample board',
+    pay: '$105,000 a year', place: 'Remote, worldwide', postedDaysAgo: 16, status: 'interview', prepared: true, appliedDaysAgo: 11,
+    parts: parts([4, 'Everything but design work is proven.'], [5, 'Small team, whole features.'], [4, 'In your range.'], [5, 'None.'], [4, 'They publish how they work.']),
+    gap: 'Design work in Figma.', next: 'Call on Tuesday at 15:00 with Lena Fox.',
+    contact: { name: 'Lena Fox', role: 'Founder', email: 'lena@blueharbor.example.com' },
+    mail: { subject: 'Your application', body: 'Hi Alex,\n\nThanks for the clear letter. Do you have time for a 30 minute call on Tuesday at 15:00?\n\nLena' },
+  },
+  {
+    company: 'Quarry Metrics', title: 'Dashboard Developer', site: 'https://quarry.example.com', source: 'Sample board',
+    pay: '$70,000 a year', place: 'Remote, worldwide', postedDaysAgo: 24, status: 'rejected', prepared: true, appliedDaysAgo: 18,
+    parts: parts([4, 'Close match.'], [4, 'Mostly dashboards.'], [3, 'A little low.'], [5, 'None.'], [4, 'Good reviews from staff.']),
+    gap: 'none', next: 'They said no.',
+  },
+];
+
+async function addSampleJobs(client: PoolClient): Promise<number> {
+  const saved = await client.query<{ id: number }>(
+    `INSERT INTO resumes (file_name, mime, data, status, header, approved_at, is_sample) VALUES ('sample-resume.txt', 'text/plain', $1, 'approved', $2::jsonb, now(), true) RETURNING id`,
+    [Buffer.from('Sample resume of a made-up person.'), JSON.stringify(SAMPLE_RESUME.header)],
+  );
+  const entries: resumes.ResumeEntry[] = [];
+  for (const [i, e] of SAMPLE_RESUME.entries.entries()) {
+    const lines: Array<{ id: number; text: string }> = [];
+    for (const [j, l] of e.lines.entries()) {
+      const row = await client.query<{ id: number }>(
+        'INSERT INTO resume_lines (resume_id, entry, position, section, title, company, place, dates, body) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id',
+        [saved.rows[0].id, i + 1, j + 1, e.section, e.title, e.company, e.place, e.dates, l.text],
+      );
+      lines.push({ id: row.rows[0].id, text: l.text });
+    }
+    entries.push({ ...e, lines });
+  }
+  const resume: resumes.Resume = {
+    id: saved.rows[0].id, file_name: 'sample-resume.txt', mime: 'text/plain', status: 'approved', header: SAMPLE_RESUME.header, approved_at: null, is_sample: true, created_at: new Date(), entries,
+  };
+  const lineIds = entries.filter((e) => e.section === 'job' || e.section === 'project').flatMap((e) => e.lines.map((l) => Number(l.id)));
+  let added = 1;
+  for (const j of SAMPLE_JOBS) {
+    const applied = j.appliedDaysAgo === undefined ? null : isoOffset(-j.appliedDaysAgo, 9);
+    const post = `${j.title}\n\nWe are ${j.company}. This is a made-up post, so that you can see how a saved job looks.\n\nPlace: ${j.place}\n${j.pay ? `Pay: ${j.pay}` : 'Pay is not in the post.'}`;
+    const { rows } = await client.query<{ id: number }>(
+      `INSERT INTO jobs (company, title, contact, contact_role, email, url, source, status, pay, place, posted_on, score, score_parts, gap, why, post_text, next_step,
+         prepared_at, sent_on, due_at, is_sample)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14, $15, $16, $17, $18, $19::timestamptz::date, $20, true) RETURNING id`,
+      [
+        j.company, j.title, j.contact?.name || null, j.contact?.role || null, j.contact?.email || null, `${j.site}/careers`, j.source, j.status, j.pay, j.place,
+        dayOffset(-j.postedDaysAgo), totalOf(j.parts) / 100, JSON.stringify(j.parts), j.gap, j.why || null, post, j.next,
+        j.prepared ? applied || isoOffset(0, 7) : null, applied, j.dueInDays === undefined ? null : isoOffset(j.dueInDays, 7),
+      ],
+    );
+    const id = rows[0].id;
+    added += 1;
+    if (j.resume) {
+      const fitted = resumes.fitResume(resume, { ...j.resume, lineIds, skills: ['TypeScript', 'Node.js', 'Postgres', 'Docker', 'GitHub Actions'] }, '');
+      await client.query('INSERT INTO job_resumes (job_id, file_name, data, headline, summary, lines) VALUES ($1, $2, $3, $4, $5, $6::jsonb)', [
+        id, 'Alex-Morgan-Cedar-Ridge-Software-resume.pdf', fitted.data, j.resume.headline, j.resume.summary, JSON.stringify(fitted.entries),
+      ]);
+    }
+    if (j.mail) {
+      await client.query(
+        "INSERT INTO job_mail (job_id, mail_ref, sender, subject, body, kind, handled, received_at) VALUES ($1, $2, $3, $4, $5, 'mail', false, $6)",
+        [id, `sample-job-${id}`, j.contact?.email || '', j.mail.subject, j.mail.body, isoOffset(-1, 11)],
+      );
+    }
+    for (const d of j.drafts || []) {
+      await client.query(
+        `INSERT INTO employee_drafts (employee, kind, step, target_table, target_id, recipient, subject, body, notes, flags, sources, status, is_sample)
+         VALUES ('career', $1, $2, 'jobs', $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, 'waiting', true)`,
+        [
+          d.kind, d.step || null, id, d.kind === 'email' ? j.contact?.email || null : null, d.subject || null, d.body, d.notes || null, JSON.stringify(d.flags || []),
+          JSON.stringify([{ url: `${j.site}/careers`, label: j.company, note: 'The job post' }]),
+        ],
+      );
+      added += 1;
+    }
+  }
+  return added;
 }
 
 interface SampleCompany {
@@ -393,44 +587,11 @@ export async function loadSampleData(): Promise<{ added: number }> {
     );
     added += 3 + (await addSampleCompanies(client));
 
-    // 3. Career Manager sample job, passed-on role, waiting letter draft, question, and log
-    const jRow = await client.query<{ id: number }>(
-      `INSERT INTO jobs (
-         company, title, contact, email, url, source, status, pay, place, posted_on, score, score_parts, gap, notes, is_sample
-       ) VALUES ($1,$2,$3,$4,$5,$6,'saved',$7,$8,$9,4.3,$10::jsonb,$11,$12,true)
-       RETURNING id`,
-      [
-        'Cedar Ridge Software',
-        'Full Stack TypeScript Engineer',
-        'Jordan Patel',
-        'hiring@cedarridge.example.com',
-        'https://cedarridge.example.com/careers/ts-engineer',
-        'Company career page',
-        '$125,000 to $145,000 / year',
-        'Remote (Worldwide)',
-        dayOffset(-3),
-        JSON.stringify({ resume: 4, role: 5, pay: 4, flags: 5, culture: 3 }),
-        'Post mentions Kubernetes as a nice-to-have; strong match on Node, TypeScript, and Postgres.',
-        'Sample job scored 4.3 out of 5.',
-      ],
-    );
-    await client.query(
-      `INSERT INTO employee_drafts (
-         employee, kind, target_table, target_id, recipient, subject, body, notes, sources, status, is_sample
-       ) VALUES ('career', 'letter', 'jobs', $1, 'Jordan Patel', $2, $3, $4, $5::jsonb, 'waiting', true)`,
-      [
-        jRow.rows[0].id,
-        'Cover letter: Full Stack TypeScript Engineer at Cedar Ridge Software',
-        'Hello Jordan,\n\nI saw your opening for a Full Stack TypeScript Engineer working on Postgres-backed internal tools. I build self-hosted Node and TypeScript services without heavy frameworks and keep schemas clean with numbered migrations and automated integration tests.\n\nI have not run production Kubernetes clusters, though I package services cleanly with Docker Compose and CI checks. Happy to share a small code sample if helpful.',
-        'Sample cover letter under 250 words with honest gap stated.',
-        JSON.stringify([
-          { url: 'https://cedarridge.example.com/careers/ts-engineer', label: 'Job posting', note: 'Stack requirements and salary range' },
-        ]),
-      ],
-    );
+    // 3. Career Manager: a made-up resume, five jobs, one passed role, a question, and log
+    added += await addSampleJobs(client);
     await client.query(
       `INSERT INTO passed_on (employee, kind, ref_key, company, title, url, reason, is_sample)
-       VALUES ('career', 'job', 'sample-old-role-1', 'Harbor Retail', 'Legacy PHP Maintainer', 'https://harbor.example.com/jobs/1', 'Score 2.1: outside target stack and no remote eligibility.', true)`,
+       VALUES ('career', 'job', 'sample-old-role-1', 'Harbor Retail', 'Legacy PHP Maintainer', 'https://harbor.example.com/jobs/1', 'Scored 2.10. The work is upkeep of old PHP code, and that is not what you want to do.', true)`,
     );
     await client.query(
       `INSERT INTO employee_questions (employee, question, status, is_sample)
@@ -438,10 +599,10 @@ export async function loadSampleData(): Promise<{ added: number }> {
     );
     await client.query(
       `INSERT INTO employee_log (employee, kind, body, is_sample, at)
-       VALUES ('career', 'did', 'Scored 2 sample roles, saved Cedar Ridge Software (4.3/5), and passed on 1.', true, $1)`,
+       VALUES ('career', 'did', 'Read 3 sample posts, prepared Cedar Ridge Software (4.3), and passed on 1.', true, $1)`,
       [isoOffset(0, 7)],
     );
-    added += 5;
+    added += 3;
 
     // 4. Social Media Manager sample post, draft, shot request, note, and log
     const pRow = await client.query<{ id: number }>(

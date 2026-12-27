@@ -10,6 +10,7 @@ import { getEmployee, listEmployees } from './employees';
 import type { DayCode, EmployeeDefinition } from './employees';
 import { HttpError } from './http';
 import { parseOwnerResearchLimits } from './proof';
+import * as career from './career';
 import * as outreach from './outreach';
 import * as researcher from './researcher';
 import * as settings from './settings';
@@ -227,7 +228,7 @@ export async function getOverview(): Promise<TeamOverview> {
     monthCosts,
     routineRows,
     sampleCounts,
-    holdCount,
+    holdCount, resumeCount,
   ] = await Promise.all([
     db.query<{ employee: string; n: number }>(
       "SELECT employee, count(*)::int AS n FROM employee_drafts WHERE status IN ('waiting', 'unsure') GROUP BY employee",
@@ -259,11 +260,14 @@ export async function getOverview(): Promise<TeamOverview> {
          (SELECT count(*) FROM research WHERE is_sample = true) +
          (SELECT count(*) FROM outreach WHERE is_sample = true) +
          (SELECT count(*) FROM jobs WHERE is_sample = true) +
+         (SELECT count(*) FROM resumes WHERE is_sample = true) +
          (SELECT count(*) FROM posts WHERE is_sample = true)
        )::int AS n`,
     ),
     // An unclear answer waits for the owner's decision.
     db.query<{ n: number }>('SELECT count(*)::int AS n FROM outreach WHERE hold IS NOT NULL'),
+    // Resume lines wait to be checked once.
+    db.query<{ n: number }>("SELECT count(*)::int AS n FROM resumes WHERE status = 'review'"),
   ]);
 
   const draftMap = new Map(draftCounts.rows.map((r) => [r.employee, r.n]));
@@ -291,6 +295,7 @@ export async function getOverview(): Promise<TeamOverview> {
     let waiting = (draftMap.get(emp.id) || 0) + (questionMap.get(emp.id) || 0);
     if (emp.workTable === 'research') waiting += newResearch;
     if (emp.workTable === 'posts') waiting += wantedShots;
+    if (emp.workTable === 'jobs') waiting += resumeCount.rows[0]?.n || 0;
     if (emp.workTable === 'outreach') waiting += holdCount.rows[0]?.n || 0;
     const cost = Math.round((costMap.get(emp.id) || 0) * 10000) / 10000;
     waitingTotal += waiting;
@@ -399,6 +404,7 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
   let workItems: unknown[] = [];
   let extraItems: unknown[] = [];
   let outreachPage: Record<string, unknown> | null = null;
+  let careerPage: Record<string, unknown> | null = null;
   if (emp.workTable === 'research') {
     const resRows = (await db.query<Record<string, unknown>>('SELECT * FROM research ORDER BY updated_at DESC LIMIT 40')).rows;
     workItems = resRows.map((r) => ({ ...r, build_brief: researcher.formatBuildBrief(r) }));
@@ -408,7 +414,8 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
     workItems = outreachPage.companies as unknown[];
     extraItems = (await db.query("SELECT * FROM passed_on WHERE employee = $1 ORDER BY created_at DESC LIMIT 40", [emp.id])).rows;
   } else if (emp.workTable === 'jobs') {
-    workItems = (await db.query('SELECT * FROM jobs ORDER BY updated_at DESC LIMIT 40')).rows;
+    careerPage = await career.pageData();
+    workItems = careerPage.jobs as unknown[];
     extraItems = (await db.query("SELECT * FROM passed_on WHERE employee = $1 ORDER BY created_at DESC LIMIT 40", [emp.id])).rows;
   } else if (emp.workTable === 'posts') {
     workItems = (await db.query('SELECT * FROM posts ORDER BY updated_at DESC LIMIT 40')).rows;
@@ -463,6 +470,7 @@ export async function getEmployeeDetail(employeeId: string): Promise<Record<stri
     work_items: workItems,
     extra_items: extraItems,
     ...(outreachPage ? { outreach: { ...outreachPage, companies: undefined } } : {}),
+    ...(careerPage ? { career: { ...careerPage, jobs: undefined } } : {}),
   };
 }
 

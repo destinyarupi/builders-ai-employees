@@ -229,7 +229,7 @@ button.row:hover strong{color:var(--link)}
 .update-box textarea{min-height:56px}
 .card--spaced{margin-top:20px}
 .input--narrow{max-width:260px}
-.btn--file{margin:0;cursor:pointer}
+.btn--file{margin:0;cursor:pointer;font-weight:400}
 
 .switch{flex:none;appearance:none;width:44px;height:24px;min-height:0;padding:0;border:0;border-radius:12px;background:#a3a6ab;cursor:pointer;position:relative;transition:background-color .2s}
 .switch::after{content:"";position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:transform .2s}
@@ -340,3 +340,15 @@ dialog::backdrop{background:rgba(23,32,60,.3)}
 
 :root[data-theme=dark] .glass,:root[data-theme=dark] .login{background:radial-gradient(46% 52% at 18% 96%,rgb(var(--tint)/.14) 0,rgb(var(--tint)/0) 100%),radial-gradient(40% 48% at 98% 78%,rgb(var(--tint)/.1) 0,rgb(var(--tint)/0) 100%),var(--canvas);background-attachment:fixed}
 :root[data-theme=dark] :is(.brand img,.login main>img){filter:invert(1)}
+
+.card__actions{margin-top:14px}
+.entries{display:grid;gap:14px}
+.entries ul{padding-left:20px;margin-top:4px}
+.entries li+li{margin-top:4px}
+.entry-forms{display:grid;gap:16px}
+.entry-form{min-width:0;margin:0;padding:16px;border:1px solid var(--line);border-radius:14px;display:grid;gap:12px}
+.form-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media (max-width:560px){.form-2{grid-template-columns:minmax(0,1fr)}}
+.score-list strong{font-weight:500}
+.score{flex:none;white-space:nowrap}
+.drawer details>summary{cursor:pointer;font-weight:500;margin-bottom:10px}

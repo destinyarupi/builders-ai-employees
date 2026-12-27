@@ -8,7 +8,7 @@
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.public.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.public.json --noEmit",
     "start": "node dist/src/server.js",
-    "test": "npm run build && node --test --test-concurrency=1 dist/test/app.test.js dist/test/engine.test.js dist/test/researcher.test.js dist/test/outreach.test.js",
+    "test": "npm run build && node --test --test-concurrency=1 dist/test/app.test.js dist/test/engine.test.js dist/test/researcher.test.js dist/test/outreach.test.js dist/test/career.test.js",
     "sample:load": "node dist/scripts/sample-data.js load",
     "sample:clear": "node dist/scripts/sample-data.js clear"
   },

@@ -5,6 +5,7 @@
 // deferral when a manual run is active, and zero-cost skips when there is nothing to do.
 import fs from 'fs';
 import path from 'path';
+import * as career from './career';
 import * as claude from './claude';
 import { redactSecrets } from './config';
 import * as db from './db';
@@ -218,7 +219,9 @@ export async function checkSkipReason(employeeId: string, routineKey: string): P
       return { text: 'Watchlist is empty. Skipped with no call to Claude.', failed: false };
     }
   }
-  if (getEmployee(employeeId)?.workTable === 'outreach') return outreach.skipReason(routineKey);
+  const table = getEmployee(employeeId)?.workTable;
+  if (table === 'outreach') return outreach.skipReason(routineKey);
+  if (table === 'jobs') return career.skipReason(routineKey);
   return null;
 }
 
@@ -331,11 +334,13 @@ export async function tick(
   // Purge expired source_cache rows so old 1.5 MB responses never accumulate.
   await db.query('DELETE FROM source_cache WHERE expires_at <= $1', [now.toISOString()]);
   await drafts.settleStuck(false);
-  try {
-    await outreach.hourlyMailCheck(now);
-  } catch (err) {
-    // Broken mail must never stop the other employees' routines.
-    console.error('mail check failed:', redactSecrets(errorMessage(err)));
+  for (const check of [outreach.hourlyMailCheck, career.hourlyMailCheck]) {
+    try {
+      await check(now);
+    } catch (err) {
+      // Broken mail must never stop the other employees' routines.
+      console.error('mail check failed:', redactSecrets(errorMessage(err)));
+    }
   }
 
   const snap = await settings.getSnapshot();

@@ -6,14 +6,16 @@ import path from 'path';
 import * as auth from './auth';
 import * as backup from './backup';
 import * as brand from './brand';
+import * as career from './career';
 import * as clock from './clock';
 import config, { redactSecrets, validateConfig } from './config';
 import * as db from './db';
 import * as drafts from './drafts';
 import * as engine from './engine';
-import { HttpError, errorMessage, isHttpError, readObject, sendJson } from './http';
+import { HttpError, errorMessage, isHttpError, readJson, readObject, sendJson } from './http';
 import * as outreach from './outreach';
 import * as researcher from './researcher';
+import * as resumes from './resume';
 import * as settings from './settings';
 import * as team from './team';
 
@@ -292,6 +294,41 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if (subId === 'write') {
         const message = await outreach.writeToMessage(sub);
         return sendJson(res, 201, await engine.sendChat(outreach.outreachEmployeeId(), { message }));
+      }
+    }
+  }
+  if (name === 'jobs' && subId === undefined) {
+    const chat = async (message: string): Promise<void> => sendJson(res, 201, await engine.sendChat(career.careerEmployeeId(), { message }));
+    if (id === 'resume') {
+      if (!sub && req.method === 'POST') {
+        // A file in base64 is a third larger than the file itself.
+        const body = await readJson(req, Math.ceil(resumes.MAX_RESUME_BYTES * 1.4));
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Send one JSON object');
+        engine.requireClaude();
+        return chat(resumes.readMessage(await resumes.uploadResume(body as Record<string, unknown>)));
+      }
+      if (!sub && req.method === 'PUT') return sendJson(res, 200, await resumes.approveLines(await readObject(req)));
+      if (!sub && req.method === 'DELETE') {
+        await resumes.removeResume();
+        return sendJson(res, 200, { ok: true });
+      }
+      if (sub === 'read' && req.method === 'POST') return chat(resumes.readMessage(await resumes.openResumeId()));
+    }
+    if (id === 'check-mail' && !sub && req.method === 'POST') return sendJson(res, 200, { ...(await career.syncMailbox()) });
+    if (id && /^\d{1,15}$/.test(id)) {
+      if (!sub && req.method === 'POST') return sendJson(res, 200, await career.jobAction(id, await readObject(req)));
+      if (sub === 'prepare' && req.method === 'POST') return chat(await career.prepareMessage(id, await readObject(req)));
+      if (sub === 'interview' && req.method === 'POST') return chat(await career.interviewMessage(id));
+      if (sub === 'resume' && req.method === 'GET') {
+        const file = await career.resumeFile(id);
+        res.writeHead(200, {
+          'Content-Type': 'application/pdf',
+          'Content-Length': file.data.length,
+          'Content-Disposition': `attachment; filename="${file.name}"`,
+          'Cache-Control': 'no-store',
+        });
+        res.end(file.data);
+        return;
       }
     }
   }

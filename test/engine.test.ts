@@ -733,7 +733,7 @@ test('fifth test employee can chat without any other change', async () => {
     shortRole: 'Checks changelogs and release checklists',
     whatItBrings: 'A clean release note draft',
     whatOwnerDoes: 'Review and tag the release',
-    avatar: '/avatars/researcher.svg',
+    avatar: '/avatars/researcher.webp',
     needsAccounts: 'No accounts needed.',
     skills: [],
     tools: [],

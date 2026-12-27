@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Check mode: engine (chat + cache) or research (one real Product Researcher report)'
+        description: 'engine (chat + cache), research (one Product Researcher report) or career (one job search)'
         required: true
         default: engine
         type: choice
         options:
           - engine
           - research
+          - career
 
 permissions:
   contents: read
@@ -42,4 +43,14 @@ jobs:
           SESSION_SECRET: live-check-temp-session-secret-0123456789abcdef
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           LIVE_CHECK_MODE: ${{ inputs.mode }}
-        run: node dist/scripts/live-check.js
+        shell: bash
+        run: node dist/scripts/live-check.js 2>&1 | tee live-check.txt
+      - name: Show the result on the run page
+        if: always()
+        run: |
+          node -e '
+            const text = require("fs").readFileSync("live-check.txt", "utf8");
+            for (let i = 0; i < Math.min(text.length, 35000); i += 3500) {
+              const part = text.slice(i, i + 3500).replace(/%/g, "%25").replace(/\r/g, "").replace(/\n/g, "%0A");
+              console.log(`::notice title=Live check, part ${i / 3500 + 1}::${part}`);
+            }'

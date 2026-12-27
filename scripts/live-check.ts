@@ -1,18 +1,23 @@
 // Manual-only live check against Anthropic's real Claude API with a hard $2.00 cap.
 // Started ONLY by hand from GitHub Actions (.github/workflows/live-check.yml) after owner approval.
-// Supports two modes via LIVE_CHECK_MODE:
+// Supports three modes via LIVE_CHECK_MODE:
 //   - "engine" (default): one multi-step tool chat + one short web search chat (proves prompt caching).
 //   - "research": runs Product Researcher's full weekly report, prints cost/steps/cache/verdict/proof,
 //     and fetches every saved proof URL to confirm the page answers and holds the saved quote.
+//   - "career": lets the Career Manager read a made-up resume and look for jobs once in the real feeds.
+//     Prints the scores, the letter and the fitted resume. Nothing is sent and no form is opened.
 // Never prints ANTHROPIC_API_KEY or any secret.
+import * as career from '../src/career';
 import * as clock from '../src/clock';
 import config, { redactSecrets } from '../src/config';
 import * as db from '../src/db';
 import * as engine from '../src/engine';
 import { errorMessage } from '../src/http';
 import { normalizeQuoteText } from '../src/proof';
+import * as resumes from '../src/resume';
 import * as settings from '../src/settings';
 import { stripHtml } from '../src/sources';
+import { ALLOWED_SOURCE_HOSTS } from '../src/sources/fetch';
 import type { UsageMap } from '../src/spend';
 
 interface ChatSummaryRow {
@@ -107,7 +112,10 @@ async function runEngineCheck(): Promise<void> {
   }
 }
 
-async function verifyProofUrlLive(url: string, quote: string): Promise<{ status: string; quoteFound: boolean }> {
+// Only looks again at sites whose official API or terms allow our server to read them.
+// Every other proof page was opened by Claude's own web tools, and the engine checked the quote then.
+async function verifyProofUrlLive(url: string, quote: string): Promise<{ status: string; quoteFound: boolean | null }> {
+  if (!ALLOWED_SOURCE_HOSTS.has(new URL(url).hostname)) return { status: 'not fetched again, this site is not on the list', quoteFound: null };
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12_000);
@@ -175,7 +183,7 @@ async function runResearchCheck(): Promise<void> {
     const proof = Array.isArray(f.proof) ? f.proof : [];
     for (const p of proof) {
       const check = await verifyProofUrlLive(p.url, p.quote);
-      console.log(`  proof: ${p.url} (by ${p.who}) -> ${check.status} | quote found on live page: ${check.quoteFound}`);
+      console.log(`  proof: ${p.url} (by ${p.who}) -> ${check.status} | quote found on live page: ${check.quoteFound ?? 'not checked here'}`);
     }
   }
 
@@ -187,25 +195,124 @@ async function runResearchCheck(): Promise<void> {
   }
 }
 
+// A person who does not exist.
+const MADE_UP_RESUME = `Sam Rivers
+sam@rivers.example | rivers.example
+
+Automation Engineer, Cedar Works, 2023 to 2026
+- Built 14 workflows in n8n that move orders between the shop, the warehouse and the invoices.
+- Wrote Python scripts that clean customer lists before every import.
+- Connected Claude through its API to sort incoming support emails by topic.
+- Ran every workflow in Docker with daily backups.
+- Set up alerts for failed runs, so the team hears about a problem before a customer does.
+- Moved old spreadsheets into Postgres and wrote the SQL reports on top.
+- Wrote the guide the support team still uses.
+
+Support Analyst, Harbor Hosting, 2020 to 2023
+- Closed 25 tickets a day on average.
+- Trained two new colleagues.
+- Kept the help pages up to date.
+- Wrote SQL reports for the team lead.
+- Wrote small JavaScript tools that saved the team copy and paste work.
+- Called customers back the same day.
+
+Education
+BSc Computer Science, Example University, 2019
+
+Skills
+Python, SQL, JavaScript, n8n, Docker, Postgres, REST APIs, Claude API`;
+
+async function loadChat(id: unknown): Promise<ChatSummaryRow> {
+  const { rows } = await db.query<ChatSummaryRow>(
+    'SELECT id, status, steps, usage, cost, error, answer FROM employee_chats WHERE id = $1',
+    [id],
+  );
+  return rows[0];
+}
+
+async function runCareerCheck(): Promise<void> {
+  const id = career.careerEmployeeId();
+  await settings.saveEmployeeSetup(
+    id,
+    {
+      answers: {
+        titles_skills: 'AI automation engineer, automation engineer, solutions engineer, integration engineer. n8n, Python, SQL, Claude API.',
+        work_mode: 'Remote only. I live in Canada.',
+        work_authorization: 'I may work in Canada without a visa. I do not need sponsorship there.',
+        form_location: 'Toronto, Canada. I would not relocate.',
+        target_pay: '$90,000 a year, $7,500 a month, $50 an hour.',
+        minimum_pay: '$60,000 a year.',
+        start_notice: 'Two weeks after an offer.',
+        hours_coverage: '40 hours a week, US Eastern working hours.',
+      },
+    },
+    true,
+  );
+  engine.setRoutineFinishHook((outcome) => clock.recordRoutineOutcome(outcome));
+
+  const resumeId = await resumes.uploadResume({ text: MADE_UP_RESUME });
+  const reading = await engine.sendChat(id, { message: resumes.readMessage(resumeId) });
+  await engine.waitForIdle();
+  const read = await loadChat(reading.chat.id);
+  printChatReport('Career Manager reads the resume', read);
+  const { open } = await resumes.resumePage();
+  if (read.status !== 'done' || !open || !open.entries.length) throw new Error(`The resume was not read: status=${read.status}`);
+  console.log('Lines read:', open.entries.reduce((n, e) => n + e.lines.length, 0), 'in', open.entries.length, 'entries');
+  await resumes.approveLines({ id: open.id, header: open.header, entries: open.entries });
+
+  const started = await clock.runNow(id, 'search');
+  if (started.status !== 'queued' || !started.chat) throw new Error(`Expected the search to queue, got: ${JSON.stringify(started)}`);
+  await engine.waitForIdle();
+  const row = await loadChat(started.chat.id);
+  printChatReport('Career Manager looks for jobs', row);
+  console.log('\nTotal live check cost: $' + (Number(read.cost || 0) + Number(row.cost || 0)).toFixed(4), '(hard cap: $2.00)');
+  console.log('\nNote to the owner:\n' + (row.answer || 'none'));
+
+  const jobs = (await db.query('SELECT * FROM jobs WHERE is_sample = false ORDER BY id')).rows;
+  const passed = (await db.query("SELECT * FROM passed_on WHERE kind = 'job' AND is_sample = false ORDER BY id")).rows;
+  const plain = (r: Record<string, unknown>): string =>
+    JSON.stringify(Object.fromEntries(Object.entries(r).filter(([k, v]) => v !== null && k !== 'post_text' && !/_at$|_ref$|is_sample/.test(k))));
+  console.log(`\nJobs saved (${jobs.length}):`);
+  for (const j of jobs) console.log('- ' + plain(j));
+  console.log(`\nPassed on (${passed.length}):`);
+  for (const p of passed) console.log('- ' + plain(p));
+
+  for (const j of jobs.filter((x) => x.prepared_at)) {
+    const file = await career.resumeFile(String(j.id));
+    const fitted = (await db.query('SELECT headline, summary, lines FROM job_resumes WHERE job_id = $1', [j.id])).rows[0];
+    console.log(`\nFitted resume for job ${j.id}: ${file.name}, ${file.data.length} bytes, a PDF: ${file.data.subarray(0, 5).toString('latin1') === '%PDF-'}`);
+    console.log(`Headline: ${fitted.headline}\nSummary: ${fitted.summary}\nLines: ${JSON.stringify(fitted.lines)}`);
+  }
+  const drafts = (await db.query("SELECT * FROM employee_drafts WHERE target_table = 'jobs' AND is_sample = false ORDER BY id")).rows;
+  for (const d of drafts) console.log('\nDraft: ' + plain(d));
+
+  if (row.status !== 'done') throw new Error(`The job search did not finish cleanly: status=${row.status}`);
+  if (jobs.length + passed.length === 0) throw new Error('The job search finished without judging a single post.');
+}
+
 async function main(): Promise<void> {
   if (!config.anthropicApiKey) {
     throw new Error('ANTHROPIC_API_KEY is not set.');
   }
   await db.migrate();
   await settings.ensureRoutines();
+  const mode = (process.env.LIVE_CHECK_MODE || 'engine').trim().toLowerCase();
   // Enforce a hard $2.00 monthly limit inside Postgres for this live check.
   await settings.saveGeneralSetup({
     timezone: 'UTC',
     monthly_limit: 2,
-    owner_profile: 'Live check verification run for Builder AI Employees.',
+    ...(mode === 'career'
+      ? { owner_name: 'Sam Rivers', owner_profile: 'Automation engineer in Toronto. The proof is in the resume.' }
+      : { owner_profile: 'Live check verification run for Builder AI Employees.' }),
     mark_done: true,
   });
 
-  const mode = (process.env.LIVE_CHECK_MODE || 'engine').trim().toLowerCase();
   console.log('Live check mode:', mode);
 
   if (mode === 'research') {
     await runResearchCheck();
+  } else if (mode === 'career') {
+    await runCareerCheck();
   } else {
     await runEngineCheck();
   }

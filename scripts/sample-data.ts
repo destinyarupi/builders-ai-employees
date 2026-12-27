@@ -23,6 +23,7 @@ function isoOffset(days: number, hour = 10): string {
 
 const SAMPLE_TABLES = [
   'research_ideas',
+  'trends',
   'shots',
   'posts',
   'research',
@@ -604,31 +605,40 @@ export async function loadSampleData(): Promise<{ added: number }> {
     );
     added += 3;
 
-    // 4. Social Media Manager sample post, draft, shot request, note, and log
+    // 4. Social Media Manager: a post, an idea, a posted one, trends, a shot request, note, and log
+    const postText = 'A prompt can ask an AI not to send an email. Then it reads one strange web page and tries anyway.\n\nSo I moved the rule out of the prompt and into the server. No employee has a send tool at all. I approve the exact text, and only that text can leave.\n\nThe prompt got shorter. I sleep better.';
     const pRow = await client.query<{ id: number }>(
       `INSERT INTO posts (title, body, drafted, platform, topic, status, post_at, notes, is_sample)
        VALUES ($1,$2,$2,'linkedin_personal','work','draft',$3,$4,true)
        RETURNING id`,
-      [
-        'Why approval rules belong in server code',
-        'A prompt can ask an AI not to send an email, until one weird webpage talks it into trying.\n\nWe moved every approval check into server code instead: no send tool exists for any employee, and approving hashes the exact draft text before sending.\n\nSimple guardrails beat long prompts.',
-        isoOffset(1, 14),
-        'Sample draft built from real architecture work. No invented numbers.',
-      ],
+      ['Why approval rules belong in server code', postText, isoOffset(1, 14), 'Sample draft built from a sample update.'],
     );
     await client.query(
       `INSERT INTO employee_drafts (
-         employee, kind, target_table, target_id, account, subject, body, notes, sources, status, is_sample
-       ) VALUES ('social', 'post', 'posts', $1, 'LinkedIn (Personal)', $2, $3, $4, $5::jsonb, 'waiting', true)`,
+         employee, kind, target_table, target_id, account, subject, body, notes, sources, planned_at, status, is_sample
+       ) VALUES ('social', 'post', 'posts', $1, 'linkedin_personal', $2, $3, $4, $5::jsonb, $6, 'waiting', true)`,
       [
         pRow.rows[0].id,
         'Why approval rules belong in server code',
-        'A prompt can ask an AI not to send an email, until one weird webpage talks it into trying.\n\nWe moved every approval check into server code instead: no send tool exists for any employee, and approving hashes the exact draft text before sending.\n\nSimple guardrails beat long prompts.',
-        'Drafted from your "What I did" log entry.',
-        JSON.stringify([
-          { label: 'Shared log', note: 'Owner update on moving approval checks into server code' },
-        ]),
+        postText,
+        'Written from your "What I did" entry. Check if you want to keep the last line.',
+        JSON.stringify([{ label: 'Your update', note: 'Moved the approval checks from the prompt into the server' }]),
+        isoOffset(1, 14),
       ],
+    );
+    await client.query(
+      `INSERT INTO posts (title, platform, topic, status, notes, is_sample)
+       VALUES ('The customer who wanted fewer features', NULL, 'work', 'idea', 'Someone asked to switch off half the tool. Afterwards their team started to use it.', true)`,
+    );
+    await client.query(
+      `INSERT INTO posts (title, body, platform, topic, status, posted_at, impressions, likes, comments, shares, is_sample)
+       VALUES ('A form with three questions', $1, 'linkedin_personal', 'work', 'posted', $2, 840, 31, 6, 2, true)`,
+      ['I cut a contact form from eleven questions to three.\n\nThe other eight were for us, not for the person who fills it in.', isoOffset(-3, 14)],
+    );
+    await client.query(
+      `INSERT INTO trends (kind, title, name_key, url, numbers, why, how, script, is_sample) VALUES
+       ('topic', 'Showing the work that failed', 'showing the work that failed', 'https://example.com/failed-work', NULL, 'People answer with their own mistakes, so the talk goes on for days.', 'Tell what broke in your last project, and the one line that fixed it.', NULL, true),
+       ('script', 'Before and after, in one screen', 'before and after in one screen', 'https://example.com/before-after', NULL, 'The change is visible within two seconds, with no intro.', 'Film your screen: the old way first, then the new one.', 'This took me an hour every Monday. (Show the old sheet.) Now it takes one click. (Show the click.) The trick was not the tool. It was asking who reads the report.', true)`,
     );
     await client.query(
       `INSERT INTO shots (title, media, seconds, hold, post_id, notes, status, is_sample)
@@ -641,10 +651,10 @@ export async function loadSampleData(): Promise<{ added: number }> {
     );
     await client.query(
       `INSERT INTO employee_log (employee, kind, body, is_sample, at)
-       VALUES ('social', 'did', 'Prepared 1 sample LinkedIn draft and 1 screen clip request.', true, $1)`,
+       VALUES ('social', 'did', 'Prepared 1 sample LinkedIn draft and asked for 1 screen clip.', true, $1)`,
       [isoOffset(0, 6)],
     );
-    added += 5;
+    added += 9;
   });
 
   return { added };

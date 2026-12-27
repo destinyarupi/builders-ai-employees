@@ -30,7 +30,7 @@ Layout:
 - `public/`: `app.html`, `app.ts`, `login.html`, `login.ts`, `brand.ts`, `theme.ts`, `styles.css`, `logo.svg`, and `avatars/*.webp` (the default faces).
 - `scripts/sample-data.ts`: loads and clears `is_sample = true` rows without touching real records.
 - `docs/spec.md`: behaviour specification for each employee and the shared engine.
-- `test/*.test.ts`: integration tests (`app`, `engine`, `researcher`, `outreach`, `career`) using Node's built-in test runner against a throwaway Postgres 17 database.
+- `test/*.test.ts`: integration tests (`app`, `engine`, `researcher`, `outreach`, `career`, `social`) using Node's built-in test runner against a throwaway Postgres 17 database.
 
 Engine and employee modules:
 
@@ -41,10 +41,13 @@ Engine and employee modules:
 - `src/proof.ts`: tracks seen vs opened normalized URLs per run from tool results only.
 - `src/tools.ts`: the shared type for the tools of one employee.
 - `src/researcher.ts` and `src/sources/`: Product Researcher tools and fixed-host public source fetchers (no open redirects, 6-hour cache).
-- `src/drafts.ts`: every status change of a draft. SHA-256 approval fingerprint, atomic `waiting` -> `sending` update, `unsure` handling. An employee plugs in with a policy (what blocks a send, what to flag, what the final text is).
+- `src/drafts.ts`: every status change of a draft. SHA-256 approval fingerprint, atomic `waiting` -> `sending` update, `unsure` handling. A post can also be `approved`: it waits for its planned time and `sendDue` sends it. An employee plugs in with a policy (what blocks a send, what to flag, what the final text is).
 - `src/gateway.ts`: the only file that calls the sending gateway. Every call ends as `ok`, `refused` or `unknown`; an unknown send is never retried. Format: `docs/gateway.md`.
 - `src/outreach.ts`: Client Outreach tools, limits, mailbox check, do-not-contact list and weekly numbers.
 - `src/career.ts`: Career Manager tools, limits, scoring, mailbox check and follow-ups. The server works out the total score, never the model.
+- `src/social.ts`: Social Media Manager tools, limits, trends, planned times and the weekly review. Every fact in a post needs a source.
+- `src/platforms.ts`: the accounts a post can go to, their limits, and how each one counts characters.
+- `src/localtime.ts`: the owner's clock to UTC and back, daylight saving included.
 - `src/sources/jobs.ts`: the public job feeds and company job pages. Their terms are in `docs/spec.md`; read them before you change a link or a limit.
 - `src/places.ts`: decides if a job is open to somebody in the owner's country (`yes`, `no`, `unknown`).
 - `src/resume.ts`: reads a resume into lines, the owner approves them, and picks the lines for one application.
@@ -55,8 +58,6 @@ Engine and employee modules:
 - `src/textchecks.ts`: checks on written text (length, links, prices, blanks, banned words, old reasons).
 - `staff/`: prompt markdown files (`everyone.md`, `<employee>.md`, `skills/*.md`, `routines/*.md`).
 - `docs/n8n-mail-gateway.json`: importable n8n workflow for the gateway. Keep it free of credentials, ids of real accounts and addresses.
-
-Not built yet: Social Media Manager tools and publishing (part 6).
 
 ## Adding a fifth employee
 

@@ -6,6 +6,7 @@
 //   refused - the gateway said no, or it was never reached. Nothing was sent.
 //   unknown - it may have been sent. Never try again without the owner.
 import config, { redactSecrets } from './config';
+import { PLATFORMS } from './platforms';
 
 export const GATEWAY_TIMEOUT_MS = 30_000;
 export const MAX_GATEWAY_ANSWER_BYTES = 2 * 1024 * 1024;
@@ -89,8 +90,15 @@ export function isConfigured(): boolean {
   return Boolean(config.gatewayUrl && config.gatewayKey.length >= config.minSecretLength && !gatewayUrlProblem(config.gatewayUrl));
 }
 
+// A gateway that only knows email must never be asked to post, so the owner names the accounts it can publish to.
+export function canPublish(platform: string | null): boolean {
+  return Boolean(platform && isConfigured() && config.gatewayPosts.includes(platform) && PLATFORMS[platform] && !PLATFORMS[platform].needsPicture);
+}
+
 // What is wrong with a half-finished setup, for the settings page. Null when fine or not used at all.
 export function setupProblem(): string | null {
+  const odd = config.gatewayPosts.find((name) => !PLATFORMS[name] || PLATFORMS[name].needsPicture);
+  if (odd) return PLATFORMS[odd] ? `GATEWAY_POSTS in .env names ${odd}, but Instagram needs a picture, so you post there by hand.` : `GATEWAY_POSTS in .env names "${odd.slice(0, 40)}", which is not an account the app knows.`;
   if (!config.gatewayUrl && !config.gatewayKey) return null;
   if (!config.gatewayUrl) return 'GATEWAY_KEY is set in .env, but GATEWAY_URL is missing.';
   if (config.gatewayKey.length < config.minSecretLength) {
@@ -129,7 +137,7 @@ async function readLimited(res: Response): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function post(body: Record<string, unknown>, idempotencyKey: string | null): Promise<GatewayResult> {
+async function postJson(body: Record<string, unknown>, idempotencyKey: string | null): Promise<GatewayResult> {
   if (!config.gatewayUrl || !config.gatewayKey) {
     return { outcome: 'refused', reason: 'No sending gateway is connected.' };
   }
@@ -199,7 +207,7 @@ export async function sendEmail(
   | { outcome: 'ok'; messageId: string; threadId: string | null }
   | { outcome: 'refused' | 'unknown'; reason: string }
 > {
-  const result = await post({ action: 'email.send', version: 1, idempotency_key: idempotencyKey, ...email }, idempotencyKey);
+  const result = await postJson({ action: 'email.send', version: 1, idempotency_key: idempotencyKey, ...email }, idempotencyKey);
   if (result.outcome !== 'ok') return result;
   const messageId = typeof result.data.message_id === 'string' ? result.data.message_id.trim().slice(0, 500) : '';
   // A yes without a message id is not proof.
@@ -208,6 +216,24 @@ export async function sendEmail(
   }
   const threadId = typeof result.data.thread_id === 'string' ? result.data.thread_id.trim().slice(0, 500) : '';
   return { outcome: 'ok', messageId, threadId: threadId || null };
+}
+
+export interface OutgoingPost {
+  platform: string;
+  title: string;
+  text: string;
+}
+
+export async function publishPost(
+  post: OutgoingPost,
+  idempotencyKey: string,
+): Promise<{ outcome: 'ok'; messageId: string; url: string | null } | { outcome: 'refused' | 'unknown'; reason: string }> {
+  const result = await postJson({ action: 'post.publish', version: 1, idempotency_key: idempotencyKey, ...post }, idempotencyKey);
+  if (result.outcome !== 'ok') return result;
+  const url = typeof result.data.url === 'string' && /^https:\/\/[^\s]+$/.test(result.data.url.trim()) ? result.data.url.trim().slice(0, 1000) : null;
+  const messageId = typeof result.data.message_id === 'string' ? result.data.message_id.trim().slice(0, 500) : '';
+  if (!messageId) return { outcome: 'unknown', reason: 'The gateway said yes but gave no post id.' };
+  return { outcome: 'ok', messageId, url };
 }
 
 function bareAddress(from: unknown): string {
@@ -220,7 +246,7 @@ function bareAddress(from: unknown): string {
 export async function searchEmail(
   query: MailQuery,
 ): Promise<{ ok: true; messages: IncomingEmail[] } | { ok: false; reason: string }> {
-  const result = await post({ action: 'email.search', version: 1, ...query }, null);
+  const result = await postJson({ action: 'email.search', version: 1, ...query }, null);
   if (result.outcome !== 'ok') return { ok: false, reason: result.reason };
   if (!Array.isArray(result.data.messages)) {
     return { ok: false, reason: 'The gateway gave no list of messages.' };

@@ -73,7 +73,7 @@ const STOCK = [
   'pick your brain', 'low-hanging fruit', 'at your earliest convenience', 'in today\'s fast-paced', 'did you get my last email',
 ];
 
-function wordHits(text: string, list: string[]): string[] {
+export function wordHits(text: string, list: string[]): string[] {
   const lower = ` ${straighten(text).toLowerCase()} `;
   return list.filter((p) => {
     const at = lower.indexOf(p);
@@ -111,6 +111,20 @@ export function softFlags(text: string, facts: string): string[] {
     flags.push(`Number not in your facts or on the page: ${unknown.slice(0, 6).join(', ')}`);
   }
   return flags;
+}
+
+// The first run of words that stands the same way in the source, or null. Short quotes in quote marks are allowed.
+export function copiedRun(text: string, source: string, length = 8): string | null {
+  const words = (t: string): string[] => straighten(t).toLowerCase().match(/[\p{L}\p{N}']+/gu) || [];
+  const theirs = words(source);
+  const runs = new Set<string>();
+  for (let i = 0; i + length <= theirs.length; i++) runs.add(theirs.slice(i, i + length).join(' '));
+  const mine = words(straighten(text).replace(/"[^"]{1,300}"/g, ' | '));
+  for (let i = 0; i + length <= mine.length; i++) {
+    const run = mine.slice(i, i + length).join(' ');
+    if (runs.has(run)) return run;
+  }
+  return null;
 }
 
 // Word overlap from 0 to 1. Used to refuse a follow-up that says the same thing again.

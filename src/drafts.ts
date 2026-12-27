@@ -6,11 +6,17 @@
 //                      -> unsure        nobody knows, the owner checks, never tried again by itself
 //   waiting -> returned -> waiting      sent back with a note, the employee rewrites it
 //   waiting -> sent_by_hand | dropped
+//
+// A post has one more stop: waiting -> approved -> sending. It leaves at its planned time, by
+// itself, and the owner can take it back until then. What leaves is the text that was approved.
 import crypto from 'crypto';
 import type { PoolClient, QueryResult } from 'pg';
+import { redactSecrets } from './config';
 import * as db from './db';
 import * as gateway from './gateway';
-import { HttpError } from './http';
+import { HttpError, errorMessage } from './http';
+import { parseLocal } from './localtime';
+import { loadOwner } from './owner';
 
 export const CHANGED_MESSAGE = 'This changed since you opened it. Read it again first.';
 export const STUCK_SENDING_MS = 5 * 60 * 1000;
@@ -43,11 +49,19 @@ export interface DraftRow {
   send_key: string | null;
   send_error: string | null;
   sent_at: Date | string | null;
+  fingerprint?: string | null;
   is_sample: boolean;
 }
 
 export interface Queryable {
   query: (text: string, params?: unknown[]) => Promise<QueryResult>;
+}
+
+export interface SentIds {
+  messageId: string | null;
+  threadId: string | null;
+  // Where a post can be read, when the gateway knows it.
+  url?: string | null;
 }
 
 export interface DraftProblem {
@@ -70,7 +84,7 @@ export interface DraftPolicy {
   // Locks the record behind the draft, so a "stop" and a send can never cross.
   lock: (draft: DraftRow, client: Queryable) => Promise<void>;
   flags: (draft: DraftRow, client: Queryable) => Promise<string[]>;
-  onSent: (draft: DraftRow, client: Queryable, ids: { messageId: string | null; threadId: string | null }) => Promise<void>;
+  onSent: (draft: DraftRow, client: Queryable, ids: SentIds) => Promise<void>;
   onDropped: (draft: DraftRow, client: Queryable) => Promise<void>;
   // Checks the owner's own change. Throws HttpError when it cannot be saved.
   onEdited: (draft: DraftRow, client: Queryable) => Promise<void>;
@@ -125,18 +139,23 @@ async function composed(
   return { text, account, fingerprint: fingerprintOf(draft, account, text) };
 }
 
-const OPEN = new Set(['waiting', 'returned', 'sending', 'unsure']);
+const OPEN = new Set(['waiting', 'approved', 'returned', 'sending', 'unsure']);
+
+function takenByGateway(draft: DraftRow, account: string | null): boolean {
+  if (draft.kind === 'email') return gateway.isConfigured();
+  return draft.kind === 'post' && gateway.canPublish(account);
+}
 
 // Adds what the page needs to a stored draft: the exact text, its fingerprint, and why it cannot leave.
 export async function forPage(row: DraftRow): Promise<Record<string, unknown>> {
-  const { send_key: _hidden, fingerprint: _stored, ...shown } = row as DraftRow & { fingerprint?: string };
+  const { send_key: _hidden, fingerprint: _stored, ...shown } = row;
   const policy = policyFor(row);
   if (!policy) return { ...shown, final_text: row.body, fingerprint: null, problem: null, can_approve: false, handled: false };
   if (!OPEN.has(row.status)) {
     return { ...shown, final_text: row.sent_text || row.body, fingerprint: null, problem: null, can_approve: false, handled: true };
   }
   const { text, account, fingerprint } = await composed(row, policy, db);
-  const byGateway = row.kind === 'email' && gateway.isConfigured();
+  const byGateway = takenByGateway(row, account);
   const problem = await policy.problem(row, db);
   return {
     ...shown,
@@ -167,6 +186,7 @@ export async function getForPage(rawId: string): Promise<Record<string, unknown>
 }
 
 const STATUS_WORDS: Record<string, string> = {
+  approved: 'You approved this one already. Take it back first.',
   sending: 'This draft is being sent right now.',
   sent: 'This draft was already sent.',
   sent_by_hand: 'You already sent this one yourself.',
@@ -211,59 +231,73 @@ export async function approve(rawId: string, body: Record<string, unknown>): Pro
   if (FORM_KINDS.has(first.kind)) {
     throw new HttpError(409, 'This belongs to an application form. Copy it, submit the form yourself, then press "I applied" on the job.');
   }
-  if (first.kind !== 'email') {
+  if (first.kind !== 'email' && first.kind !== 'post') {
     throw new HttpError(409, 'This one is not an email. Copy it, send it yourself, then press "I sent it".');
   }
-  if (!gateway.isConfigured()) {
-    throw new HttpError(409, 'No sending gateway is connected. Copy the text, send it yourself, then press "I sent it".');
+  const seen = await composed(first, policy, db);
+  if (!takenByGateway(first, seen.account)) {
+    throw new HttpError(
+      409,
+      first.kind === 'post'
+        ? 'Your gateway does not post to this account. Copy the text, post it yourself, then press "I posted it".'
+        : 'No sending gateway is connected. Copy the text, send it yourself, then press "I sent it".',
+    );
   }
-  if (!sameFingerprint(body.fingerprint, (await composed(first, policy, db)).fingerprint)) {
-    throw new HttpError(409, CHANGED_MESSAGE);
-  }
+  if (!sameFingerprint(body.fingerprint, seen.fingerprint)) throw new HttpError(409, CHANGED_MESSAGE);
   refuse(await policy.problem(first, db));
   refuse(await policy.lookAgain(first));
 
-  // Everything is checked once more behind the locks, and the text that was checked is the text that leaves.
-  const ready = await db.transaction(async (client) => {
-    const { draft } = await lockBoth(id, client);
+  const later = first.kind === 'post' && first.planned_at !== null && new Date(first.planned_at).getTime() > Date.now();
+  if (later) await claim(id, 'waiting', body.fingerprint, 'approved');
+  else await deliver(id, await claim(id, 'waiting', body.fingerprint, 'sending'));
+  return getForPage(rawId);
+}
+
+interface Claimed {
+  draft: DraftRow;
+  account: string | null;
+  text: string;
+}
+
+// Everything is checked once more behind the locks, and the text that was checked is the text that leaves.
+async function claim(id: number, from: 'waiting' | 'approved', fingerprint: unknown, to: 'approved' | 'sending'): Promise<Claimed> {
+  return db.transaction(async (client) => {
+    const { draft, policy } = await lockBoth(id, client);
     noSample(draft);
-    mustWait(draft);
+    if (draft.status !== from) throw new HttpError(409, STATUS_WORDS[draft.status] || 'This draft is not waiting for you.');
     const now = await composed(draft, policy, client);
-    if (!sameFingerprint(body.fingerprint, now.fingerprint)) throw new HttpError(409, CHANGED_MESSAGE);
+    if (!sameFingerprint(fingerprint, now.fingerprint)) throw new HttpError(409, CHANGED_MESSAGE);
+    if (!takenByGateway(draft, now.account)) throw new HttpError(409, 'Your gateway cannot send this one anymore.');
     refuse(await policy.problem(draft, client));
-    if (!draft.send_key || !draft.recipient || !draft.subject) {
+    if (!draft.send_key || !draft.subject || (draft.kind === 'email' && !draft.recipient)) {
       throw new HttpError(409, 'This draft has no receiver or subject, so it cannot be sent.');
     }
-    const claim = await client.query(
+    const done = await client.query(
       `UPDATE employee_drafts
-       SET status = 'sending', sending_at = now(), send_error = NULL, fingerprint = $3, sent_text = $4, updated_at = now()
-       WHERE id = $1 AND version = $2 AND status = 'waiting' AND is_sample = false`,
-      [id, draft.version, now.fingerprint, now.text],
+       SET status = $5, sending_at = CASE WHEN $5 = 'sending' THEN now() END, send_error = NULL, fingerprint = $3, sent_text = $4, updated_at = now()
+       WHERE id = $1 AND version = $2 AND status = $6 AND is_sample = false`,
+      [id, draft.version, now.fingerprint, now.text, to, from],
     );
-    if (claim.rowCount !== 1) throw new HttpError(409, CHANGED_MESSAGE);
-    return { draft, account: now.account, text: now.text, key: draft.send_key, to: draft.recipient, subject: draft.subject };
+    if (done.rowCount !== 1) throw new HttpError(409, CHANGED_MESSAGE);
+    return { draft, account: now.account, text: now.text };
   });
+}
 
-  const result = await gateway.sendEmail(
-    {
-      account: ready.account,
-      to: ready.to,
-      subject: ready.subject,
-      text: ready.text,
-      thread_id: ready.draft.thread_ref,
-      reply_to_message_id: ready.draft.reply_to_ref,
-    },
-    ready.key,
-  );
-
+// The one place where something leaves. Only a draft that claim() moved to "sending" gets here.
+async function deliver(id: number, { draft, account, text }: Claimed): Promise<void> {
+  const key = String(draft.send_key);
+  const subject = String(draft.subject);
+  const result =
+    draft.kind === 'post'
+      ? await gateway.publishPost({ platform: String(account), title: subject, text }, key)
+      : await gateway.sendEmail(
+          { account, to: String(draft.recipient), subject, text, thread_id: draft.thread_ref, reply_to_message_id: draft.reply_to_ref },
+          key,
+        );
   if (result.outcome === 'ok') {
-    await recordSent(id, ['sending', 'unsure'], { messageId: result.messageId, threadId: result.threadId });
+    await recordSent(id, ['sending', 'unsure'], { threadId: null, ...result });
   } else if (result.outcome === 'refused') {
-    await db.query(
-      `UPDATE employee_drafts SET status = 'waiting', send_error = $2, sending_at = NULL, sent_text = NULL, updated_at = now()
-       WHERE id = $1 AND status = 'sending'`,
-      [id, `Not sent. ${result.reason}`],
-    );
+    await giveBack(id, 'sending', `Not sent. ${result.reason}`);
   } else {
     await db.query(
       `UPDATE employee_drafts SET status = 'unsure', send_error = $2, updated_at = now()
@@ -271,13 +305,52 @@ export async function approve(rawId: string, body: Record<string, unknown>): Pro
       [id, result.reason],
     );
   }
+}
+
+async function giveBack(id: number, from: 'approved' | 'sending', why: string | null): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `UPDATE employee_drafts SET status = 'waiting', send_error = $3, sending_at = NULL, sent_text = NULL, fingerprint = NULL, updated_at = now()
+     WHERE id = $1 AND status = $2`,
+    [id, from, why],
+  );
+  return Boolean(rowCount);
+}
+
+// Sends the approved posts whose time has come. Each one is claimed first, so two ticks cannot send it twice.
+export async function sendDue(now: Date = new Date()): Promise<number> {
+  const { rows } = await db.query<{ id: number; fingerprint: string | null }>(
+    `SELECT id, fingerprint FROM employee_drafts
+     WHERE status = 'approved' AND is_sample = false AND planned_at <= $1 ORDER BY planned_at, id LIMIT 20`,
+    [now.toISOString()],
+  );
+  let tried = 0;
+  for (const row of rows) {
+    const id = Number(row.id);
+    try {
+      const ready = await claim(id, 'approved', row.fingerprint, 'sending');
+      tried++;
+      await deliver(id, ready);
+    } catch (err) {
+      if (err instanceof HttpError) await giveBack(id, 'approved', `Not posted. ${err.message}`);
+      else console.error('approved post failed:', id, redactSecrets(errorMessage(err)));
+    }
+  }
+  return tried;
+}
+
+export async function takeBack(rawId: string): Promise<Record<string, unknown>> {
+  const id = parseId(rawId);
+  if (!(await giveBack(id, 'approved', null))) {
+    const { status } = await load(id, db);
+    throw new HttpError(409, status === 'waiting' ? 'This draft waits for you already.' : STATUS_WORDS[status] || 'This draft cannot be taken back.');
+  }
   return getForPage(rawId);
 }
 
 async function recordSent(
   id: number,
   from: string[],
-  ids: { messageId: string | null; threadId: string | null },
+  ids: SentIds,
   byHand = false,
 ): Promise<void> {
   await db.transaction(async (client) => {
@@ -352,7 +425,7 @@ function editedText(value: unknown, field: string, max: number, oneLine: boolean
 export async function edit(rawId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const id = parseId(rawId);
   for (const key of Object.keys(body)) {
-    if (!['fingerprint', 'subject', 'body', 'recipient'].includes(key)) throw new HttpError(400, `"${key}" cannot be changed here.`);
+    if (!['fingerprint', 'subject', 'body', 'recipient', 'planned_local'].includes(key)) throw new HttpError(400, `"${key}" cannot be changed here.`);
   }
   await db.transaction(async (client) => {
     const { draft, policy } = await lockBoth(id, client);
@@ -363,19 +436,28 @@ export async function edit(rawId: string, body: Record<string, unknown>): Promis
     }
     const next: DraftRow = { ...draft };
     if (body.body !== undefined) next.body = editedText(body.body, 'The text', 20_000, false);
-    if (body.subject !== undefined && draft.kind === 'email') next.subject = editedText(body.subject, 'The subject', 200, true);
+    if (body.subject !== undefined && (draft.kind === 'email' || draft.kind === 'post')) next.subject = editedText(body.subject, 'The subject', 200, true);
     if (body.recipient !== undefined) next.recipient = editedText(body.recipient, 'The receiver', 320, true);
+    if (body.planned_local !== undefined && draft.kind === 'post') next.planned_at = await plannedTime(body.planned_local, draft.employee, client);
     await policy.onEdited(next, client);
     next.flags = await policy.flags(next, client);
     await client.query(
       `UPDATE employee_drafts
-       SET subject = $2, body = $3, recipient = $4, flags = $5::jsonb, previous = NULL, send_error = NULL,
+       SET subject = $2, body = $3, recipient = $4, flags = $5::jsonb, planned_at = $6, previous = NULL, send_error = NULL,
            version = version + 1, updated_at = now()
        WHERE id = $1`,
-      [id, next.subject, next.body, next.recipient, JSON.stringify(next.flags)],
+      [id, next.subject, next.body, next.recipient, JSON.stringify(next.flags), next.planned_at],
     );
   });
   return getForPage(rawId);
+}
+
+// The time on the owner's clock. Empty means: as soon as it is approved.
+async function plannedTime(value: unknown, employee: string, client: Queryable): Promise<Date | null> {
+  if (value === null || value === '') return null;
+  const at = typeof value === 'string' ? parseLocal(value, (await loadOwner(client, employee)).timezone) : null;
+  if (!at) throw new HttpError(400, 'The planned time must be a day and a time.');
+  return at;
 }
 
 type Enqueue = (employeeId: string, job: { draftId: number; prompt: string; threadTitle: string }) => Promise<unknown>;
@@ -428,34 +510,36 @@ export async function reopenRewrite(id: number, client: Queryable): Promise<void
 
 export async function saveRewrite(
   id: number,
-  next: { subject: string | null; body: string; notes: string | null; sources: unknown[]; flags: string[] },
+  next: { subject: string | null; body: string; notes: string | null; sources: unknown[]; flags: string[]; planned_at?: Date | string | null },
   client: Queryable,
 ): Promise<void> {
   const done = await client.query(
     `UPDATE employee_drafts
      SET previous = jsonb_build_object('subject', subject, 'body', body, 'recipient', recipient, 'note', return_note),
-         subject = $2, body = $3, notes = $4, sources = $5::jsonb, flags = $6::jsonb,
+         subject = $2, body = $3, notes = $4, sources = $5::jsonb, flags = $6::jsonb, planned_at = COALESCE($7, planned_at),
          status = 'waiting', return_note = NULL, send_error = NULL, version = version + 1, updated_at = now()
      WHERE id = $1 AND status = 'returned' AND is_sample = false`,
-    [id, next.subject, next.body, next.notes, JSON.stringify(next.sources), JSON.stringify(next.flags)],
+    [id, next.subject, next.body, next.notes, JSON.stringify(next.sources), JSON.stringify(next.flags), next.planned_at ?? null],
   );
   if (!done.rowCount) throw new HttpError(409, 'This draft was closed in the meantime. Stop here.');
 }
 
 export async function saveNew(
-  draft: Pick<DraftRow, 'employee' | 'kind' | 'step' | 'target_table' | 'target_id' | 'recipient' | 'subject' | 'body' | 'notes' | 'sources' | 'flags' | 'thread_ref' | 'reply_to_ref'>,
+  draft: Pick<DraftRow, 'employee' | 'kind' | 'step' | 'target_table' | 'target_id' | 'recipient' | 'subject' | 'body' | 'notes' | 'sources' | 'flags' | 'thread_ref' | 'reply_to_ref'> &
+    Partial<Pick<DraftRow, 'account' | 'planned_at'>>,
   client: Queryable,
 ): Promise<number> {
   try {
     // The key is stored with the draft, so every try of this draft uses the same one.
     const { rows } = await client.query(
       `INSERT INTO employee_drafts
-         (employee, kind, step, target_table, target_id, recipient, subject, body, notes, sources, flags, thread_ref, reply_to_ref, send_key)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13, $14)
+         (employee, kind, step, target_table, target_id, recipient, subject, body, notes, sources, flags, thread_ref, reply_to_ref, send_key, account, planned_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13, $14, $15, $16)
        RETURNING id`,
       [
         draft.employee, draft.kind, draft.step, draft.target_table, draft.target_id, draft.recipient, draft.subject, draft.body,
         draft.notes, JSON.stringify(draft.sources), JSON.stringify(draft.flags), draft.thread_ref, draft.reply_to_ref, crypto.randomUUID(),
+        draft.account ?? null, draft.planned_at ?? null,
       ],
     );
     return rows[0].id as number;

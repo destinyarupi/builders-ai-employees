@@ -77,9 +77,9 @@ Give them your own names and pictures in Settings.
 | 🔍 | **Product Researcher** | Reads public APIs and the web to find problems people would pay to solve, and tracks your watchlist | Mon 08:00 (watchlist), Fri 08:00 (full report) | One Build or Drop report with opened proof links and a copyable build brief | **Ready** |
 | ✉️ | **Client Outreach** | Finds businesses with a fresh, dated reason to write and checks replies before follow-ups | Tue & Thu 08:00 (new companies), weekdays 09:00 (follow-ups), Fri 15:00 (weekly numbers) | First emails, follow-ups and answers waiting for your approval | **Ready** |
 | 💼 | **Career Manager** | Searches public job boards and watched company pages, scores roles on the server, and fits your resume | Weekdays 07:30 (search), Mon/Wed/Fri 09:00 (follow-ups) | Fitted PDF resume, short letter, form answers, and recruiter draft | **Ready** |
-| ✍️ | **Social Media Manager** | Turns your weekly updates and web trends into post ideas and drafts in your own voice | Mon 05:30 (trends), Sun/Tue/Thu & Mon/Wed 06:30 (drafts), Fri 16:00 (review) | Platform drafts and photo or clip requests waiting for your approval | *Coming* |
+| ✍️ | **Social Media Manager** | Turns what you really did, your ideas and web trends into posts in your own voice, and learns from your edits | Mon 05:30 (trends), Sun/Tue/Thu & Mon/Wed 06:30 (drafts), Fri 16:00 (review) | One draft for each account with the source of every fact, photo and clip requests, and trends to use | **Ready** |
 
-All four employees already support live chats, shared log notes, questions to you, asking a colleague, and setup answers. The routines and special tools of the Social Media Manager are still being built.
+All four can chat with you, share a log, ask you a question, and ask each other. Every routine is off until you switch it on.
 
 <a name="see-it"></a>
 
@@ -187,7 +187,7 @@ docker compose exec app npm run sample:clear
 
 - 🔎 **Proof checked in server code:** [`src/proof.ts`](src/proof.ts) records every URL actually opened during a run (not search snippets, failed fetches, or links typed by the model) and verifies quotes against the opened page text before saving a finding.
 - 💸 **Spend checked before every call:** [`src/spend.ts`](src/spend.ts) persists tokens and cost after each step and stops the run before the next call if your monthly limit is reached.
-- 🔒 **Approval enforced on the server:** employees only save drafts and have no tool that sends, publishes, pays, or deletes. You approve one exact text. If it changes afterwards, the server asks again. Approved emails go out once, through a webhook that you own, or you copy the text and send it yourself. See [`docs/gateway.md`](docs/gateway.md), which comes with a ready n8n workflow for Gmail.
+- 🔒 **Approval enforced on the server:** employees only save drafts and have no tool that sends, publishes, pays, or deletes. You approve one exact text. If it changes afterwards, the server asks again. Approved emails and posts go out once, through a webhook that you own, or you copy the text and send it yourself. See [`docs/gateway.md`](docs/gateway.md), which comes with a ready n8n workflow for Gmail.
 
 <a name="what-it-costs"></a>
 
@@ -364,8 +364,8 @@ GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs two
 
 <br>
 
-- **Social Media Manager tools and routines:** still being built. See [`docs/spec.md`](docs/spec.md) for the full roadmap.
-- **YouTube, Instagram, and X reading APIs, and voice notes:** left out of this version. Social trends use web search only.
+- **YouTube, Instagram, and X reading APIs, and voice notes:** left out of this version. Trends come from web search only, so you paste your own numbers and a few texts you wrote.
+- **Pictures in posts:** the app sends text only. It tells you which photo or clip to take, and you add it when you post.
 - **Autopilot sending or automatic job form submission:** intentionally omitted. Approval stays manual on the server.
 - **Multi-user accounts:** built as a single-owner workspace with one password.
 

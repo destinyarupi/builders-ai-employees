@@ -818,10 +818,17 @@ test('empty watchlist skips with zero Claude calls, Run now deduplicates without
   assert.deepEqual(schedTick.started, ['researcher:research']);
   assert.equal(calls, 2);
 
-  const laterRoutine = employees.getEmployee('social')?.routines.find((r) => r.comingLater)?.key || '';
-  const laterRes = await call<{ error: string }>('/api/employees/social/routines/' + laterRoutine, { method: 'PATCH', body: { enabled: true } });
-  assert.equal(laterRes.status, 400);
-  assert.match(laterRes.data.error, /later part/i);
+  // A routine that is announced but not built yet cannot be switched on.
+  const spec = employees.getEmployee('social')?.routines[0];
+  assert.ok(spec);
+  spec.comingLater = 'Comes in a later part.';
+  try {
+    const laterRes = await call<{ error: string }>(`/api/employees/social/routines/${spec.key}`, { method: 'PATCH', body: { enabled: true } });
+    assert.equal(laterRes.status, 400);
+    assert.match(laterRes.data.error, /later part/i);
+  } finally {
+    delete spec.comingLater;
+  }
 });
 
 test('server source fetch allows only HN and Stack Exchange, blocks disallowed hosts/redirects/http/IP/localhost, caches 6h, purges expired cache, decodes HTML entities, and handles down source', async () => {

@@ -14,9 +14,13 @@ import { getEmployee } from './employees';
 import type { DayCode, EmployeeDefinition, RoutineSpec } from './employees';
 import * as engine from './engine';
 import { HttpError, errorMessage } from './http';
+import { getLocalWallClock, nextDateStr, prevDateStr, scheduledUtcForLocalDate } from './localtime';
 import * as outreach from './outreach';
 import * as researcher from './researcher';
 import * as settings from './settings';
+import * as social from './social';
+
+export { getLocalWallClock, scheduledUtcForLocalDate };
 
 export const CATCHUP_WINDOW_MS = 3 * 60 * 60 * 1000;
 const TICK_INTERVAL_MS = 60_000;
@@ -24,20 +28,6 @@ const VALID_DAYS: ReadonlySet<string> = new Set(['sun', 'mon', 'tue', 'wed', 'th
 const staffRoutinesDir = path.join(__dirname, '..', '..', 'staff', 'routines');
 
 let timer: NodeJS.Timeout | null = null;
-
-interface LocalWallClock {
-  year: number;
-  month: number;
-  day: number;
-  hour: number;
-  minute: number;
-  dayCode: DayCode;
-  dateStr: string;
-}
-
-function pad2(n: number): string {
-  return String(n).padStart(2, '0');
-}
 
 // Strips Markdown syntax and condenses a routine reply into 1 to 2 clean plain sentences.
 export function plainSummary(raw: string | null | undefined, maxLen = 240): string | null {
@@ -64,98 +54,6 @@ export function plainSummary(raw: string | null | undefined, maxLen = 240): stri
   }
   if (cleaned.length <= maxLen) return cleaned;
   return cleaned.slice(0, maxLen - 3).replace(/ \S*$/, '') + '...';
-}
-
-export function getLocalWallClock(utcDate: Date, timeZone: string): LocalWallClock {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    weekday: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(utcDate);
-
-  const num = (type: string): number => Number(parts.find((p) => p.type === type)?.value || '0');
-  const year = num('year');
-  const month = num('month');
-  const day = num('day');
-  const hour = num('hour') % 24;
-  const minute = num('minute');
-  const wk = (parts.find((p) => p.type === 'weekday')?.value || 'Mon').slice(0, 3).toLowerCase() as DayCode;
-  return {
-    year,
-    month,
-    day,
-    hour,
-    minute,
-    dayCode: wk,
-    dateStr: `${year}-${pad2(month)}-${pad2(day)}`,
-  };
-}
-
-function prevDateStr(dateStr: string): string {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d - 1));
-  return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
-}
-
-function nextDateStr(dateStr: string): string {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d + 1));
-  return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
-}
-
-function compareLocalToTarget(lc: LocalWallClock, dateStr: string, targetMins: number): number {
-  if (lc.dateStr < dateStr) return -1;
-  if (lc.dateStr > dateStr) return 1;
-  const mins = lc.hour * 60 + lc.minute;
-  if (mins < targetMins) return -1;
-  if (mins > targetMins) return 1;
-  return 0;
-}
-
-// Resolves a local calendar date (YYYY-MM-DD) and wall-clock time (HH:MM) in `timeZone`
-// to its exact UTC Date:
-// - Normal day: exact UTC instant for that local time.
-// - DST fall-back (ambiguous time occurring twice): picks the FIRST occurrence.
-// - DST spring-forward (nonexistent time skipped by clock jump): picks the exact first
-//   minute at or after the jump where local time crosses the target.
-export function scheduledUtcForLocalDate(dateStr: string, runTime: string, timeZone: string): Date {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  const [hh, mm] = runTime.split(':').map(Number);
-  const targetMins = hh * 60 + mm;
-
-  const guessMs = Date.UTC(y, m - 1, d, hh, mm, 0, 0);
-  const offsetAt = (ms: number): number => {
-    const lc = getLocalWallClock(new Date(ms), timeZone);
-    return Date.UTC(lc.year, lc.month - 1, lc.day, lc.hour, lc.minute, 0, 0) - ms;
-  };
-
-  let candMs = guessMs - offsetAt(guessMs);
-  candMs = guessMs - offsetAt(candMs);
-
-  const atCand = getLocalWallClock(new Date(candMs), timeZone);
-  if (atCand.dateStr === dateStr && atCand.hour === hh && atCand.minute === mm) {
-    const earlierMs = candMs - 3600_000;
-    const atEarlier = getLocalWallClock(new Date(earlierMs), timeZone);
-    if (atEarlier.dateStr === dateStr && atEarlier.hour === hh && atEarlier.minute === mm) {
-      return new Date(earlierMs);
-    }
-    return new Date(candMs);
-  }
-
-  let lo = Math.floor((candMs - 2 * 3600_000) / 60_000);
-  let hi = Math.ceil((candMs + 2 * 3600_000) / 60_000);
-  while (lo < hi) {
-    const mid = Math.floor((lo + hi) / 2);
-    const cmp = compareLocalToTarget(getLocalWallClock(new Date(mid * 60_000), timeZone), dateStr, targetMins);
-    if (cmp >= 0) hi = mid;
-    else lo = mid + 1;
-  }
-  return new Date(lo * 60_000);
 }
 
 export function nextRunUtc(days: string[], runTime: string, timeZone: string, now: Date = new Date()): Date | null {
@@ -222,6 +120,7 @@ export async function checkSkipReason(employeeId: string, routineKey: string): P
   const table = getEmployee(employeeId)?.workTable;
   if (table === 'outreach') return outreach.skipReason(routineKey);
   if (table === 'jobs') return career.skipReason(routineKey);
+  if (table === 'posts') return social.skipReason(routineKey);
   return null;
 }
 
@@ -334,12 +233,18 @@ export async function tick(
   // Purge expired source_cache rows so old 1.5 MB responses never accumulate.
   await db.query('DELETE FROM source_cache WHERE expires_at <= $1', [now.toISOString()]);
   await drafts.settleStuck(false);
-  for (const check of [outreach.hourlyMailCheck, career.hourlyMailCheck]) {
+  const chores: Array<[string, () => Promise<unknown>]> = [
+    ['mail check', () => outreach.hourlyMailCheck(now)],
+    ['mail check', () => career.hourlyMailCheck(now)],
+    ['sending approved posts', () => drafts.sendDue(now)],
+    ['writing saved ideas', () => social.writeSavedIdeas(engine.sendChat)],
+  ];
+  for (const [what, chore] of chores) {
     try {
-      await check(now);
+      await chore();
     } catch (err) {
-      // Broken mail must never stop the other employees' routines.
-      console.error('mail check failed:', redactSecrets(errorMessage(err)));
+      // One broken chore must never stop the routines.
+      console.error(`${what} failed:`, redactSecrets(errorMessage(err)));
     }
   }
 

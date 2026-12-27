@@ -17,6 +17,7 @@ import * as outreach from './outreach';
 import * as researcher from './researcher';
 import * as resumes from './resume';
 import * as settings from './settings';
+import * as social from './social';
 import * as team from './team';
 
 const TYPES: Record<string, string> = {
@@ -280,6 +281,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
       if (sub === 'sent-by-hand') return sendJson(res, 200, await drafts.sentByHand(id, await readObject(req)));
       if (sub === 'arrived') return sendJson(res, 200, await drafts.settleUnsure(id, await readObject(req)));
       if (sub === 'drop') return sendJson(res, 200, await drafts.drop(id));
+      if (sub === 'take-back') return sendJson(res, 200, await drafts.takeBack(id));
       if (sub === 'send-back') {
         engine.requireClaude();
         return sendJson(res, 201, await drafts.sendBack(id, await readObject(req), engine.enqueueJob));
@@ -330,6 +332,37 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL): Promise
         res.end(file.data);
         return;
       }
+    }
+  }
+  if (name === 'social' && extra === undefined && req.method === 'POST') {
+    const chat = async (message: string): Promise<void> => sendJson(res, 201, await engine.sendChat(social.socialEmployeeId(), { message }));
+    const numbered = Boolean(sub && /^\d{1,15}$/.test(sub));
+    if (id === 'ideas' && !sub) return sendJson(res, 201, { ...(await social.addIdea(await readObject(req))) });
+    if (id === 'voice' && !sub) {
+      const message = social.voiceMessage(await readObject(req));
+      engine.requireClaude();
+      return chat(message);
+    }
+    if (id === 'posts' && numbered) {
+      if (!subId) return sendJson(res, 200, { ...(await social.postAction(sub as string, await readObject(req))) });
+      if (subId === 'write') {
+        engine.requireClaude();
+        return chat(await social.writeIdeaMessage(sub as string));
+      }
+    }
+    if (id === 'trends' && numbered) {
+      if (subId === 'write') {
+        engine.requireClaude();
+        return chat(await social.writeTrendMessage(sub as string));
+      }
+      if (subId === 'no') {
+        await social.refuseTrend(sub as string);
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+    if (id === 'shots' && numbered && !subId) {
+      await social.shotAction(sub as string, await readObject(req));
+      return sendJson(res, 200, { ok: true });
     }
   }
   if (name === 'employees') {

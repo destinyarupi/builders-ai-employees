@@ -368,7 +368,7 @@ It compares its drafts with your final texts and saves what you changed as short
 
 #### What you do
 
-You approve, edit or send back every post. An approved post goes out through your gateway at its planned time, or you copy the text and post it by hand.
+You approve, edit or send back every post. An approved post goes out through your gateway at its planned time, and you can take it back until then. For any other account, and always for Instagram, you copy the text and post it by hand.
 
 #### What it needs from you first
 

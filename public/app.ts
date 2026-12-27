@@ -131,9 +131,20 @@
     notes: string | null;
     sources: Array<{ url?: string; label?: string; note?: string }>;
     status: string;
+    by_gateway?: boolean;
+    planned_at: string | null;
     is_sample: boolean;
     sent_at: string | null;
     updated_at: string;
+  }
+
+  interface SocialPage {
+    trends: Array<{ id: number; kind: string; title: string; url: string; numbers: string | null; why: string; how: string; script: string | null; is_sample: boolean; created_at: string }>;
+    month: { counted: number; needed: number; averages: Record<string, number> | null };
+    has_voice: boolean;
+    timezone: string;
+    platforms: Record<string, { label: string; limit: number; by_gateway: boolean }>;
+    limits: { waiting: number; ideas: number; shots: number };
   }
 
   interface OutreachPage {
@@ -200,6 +211,7 @@
     setup_questions: SetupQuestion[];
     setup_note: { text: string; links: Array<{ label: string; url: string }> } | null;
     outreach?: OutreachPage;
+    social?: SocialPage;
     career?: CareerPage;
     setup_answers: Record<string, string>;
     research_limits?: {
@@ -1280,6 +1292,7 @@
     const STEP_LABEL: Record<string, string> = { first: 'First message', followup: 'Follow-up', reply: 'Answer to them' };
     const DRAFT_STATUS: Record<string, { label: string; pill: string }> = {
       waiting: { label: 'Waiting for you', pill: 'pill--wait' },
+      approved: { label: 'Approved', pill: 'pill--active' },
       returned: { label: 'Being rewritten', pill: 'pill--idle' },
       sending: { label: 'Sending', pill: 'pill--idle' },
       unsure: { label: 'Check if it arrived', pill: 'pill--warn' },
@@ -1288,9 +1301,28 @@
       dropped: { label: 'Dropped', pill: 'pill--idle' },
     };
 
+    const OPEN_DRAFT = ['waiting', 'approved', 'returned', 'sending', 'unsure'];
     const KIND_LABEL: Record<string, string> = { letter: 'Letter', answers: 'Form answers' };
     // Texts for an application form. The owner copies them, and they count as used with "I applied".
     const isForm = (d: DraftView): boolean => d.kind in KIND_LABEL;
+
+    const platformName = (key: unknown): string => detail.social?.platforms[String(key)]?.label || String(key || 'Any account');
+    // A moment on the workspace clock, as the planned time is meant.
+    const onClock = (iso: string, options: Intl.DateTimeFormatOptions): string => new Intl.DateTimeFormat('en-US', { timeZone: detail.social?.timezone, ...options }).format(new Date(iso));
+    const plannedText = (iso: string): string => onClock(iso, { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    // The form of a datetime-local field: 2026-05-04T14:00.
+    const plannedInput = (iso: string): string =>
+      `${new Intl.DateTimeFormat('en-CA', { timeZone: detail.social?.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(iso))}T${onClock(iso, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}`;
+
+    function draftState(d: DraftView): { label: string; pill: string } {
+      if (d.kind === 'post') {
+        if (d.status === 'sending') return { label: 'Posting', pill: 'pill--idle' };
+        if (d.status === 'unsure') return { label: 'Check if it is out', pill: 'pill--warn' };
+        if (d.status === 'sent') return { label: 'Posted', pill: 'pill--active' };
+        if (d.status === 'sent_by_hand') return { label: 'You posted it', pill: 'pill--active' };
+      }
+      return DRAFT_STATUS[d.status] || { label: d.status, pill: 'pill--idle' };
+    }
 
     function draftTitle(d: DraftView): string {
       return d.subject || KIND_LABEL[d.kind] || (d.step ? STEP_LABEL[d.step] : `${d.kind} draft`);
@@ -1425,7 +1457,10 @@
         note.focus();
         return;
       }
-      const isMail = d.kind !== 'message' && !isForm(d);
+      const isPost = d.kind === 'post';
+      const isMail = d.kind !== 'message' && !isForm(d) && !isPost;
+      const planned = el('input', { id: 'draft-planned', type: 'datetime-local', value: d.planned_at ? plannedInput(d.planned_at) : '' });
+      const limit = isPost ? detail.social?.platforms[String(d.account)]?.limit : undefined;
       const to = el('input', { id: 'draft-to', type: 'email', value: d.recipient || '', maxlength: '320' });
       const subject = el('input', { id: 'draft-subject', type: 'text', value: d.subject || '', maxlength: '200' });
       const text = el('textarea', { id: 'draft-body', rows: '12', maxlength: '20000' });
@@ -1440,7 +1475,7 @@
             void decideDraft(
               d,
               '',
-              { fingerprint: d.fingerprint, body: text.value, ...(isMail ? { subject: subject.value, recipient: to.value } : {}) },
+              { fingerprint: d.fingerprint, body: text.value, ...(isMail ? { subject: subject.value, recipient: to.value } : isPost ? { subject: subject.value, planned_local: planned.value } : {}) },
               () => 'Saved. Read it once more, then approve.',
             );
           },
@@ -1454,8 +1489,11 @@
             'div',
             { class: 'form-stack' },
             isMail ? el('div', undefined, el('label', { for: 'draft-to' }, 'To'), to) : null,
-            isMail ? el('div', undefined, el('label', { for: 'draft-subject' }, 'Subject'), subject) : null,
-            el('div', undefined, el('label', { for: 'draft-body' }, 'Text'), text),
+            isMail || isPost ? el('div', undefined, el('label', { for: 'draft-subject' }, isPost ? 'Title' : 'Subject'), subject) : null,
+            el('div', undefined, el('label', { for: 'draft-body' }, 'Text'), text, limit ? el('p', { class: 'field-hint' }, `${platformName(d.account)} takes ${limit.toLocaleString('en-US')} characters.`) : null),
+            isPost
+              ? el('div', undefined, el('label', { for: 'draft-planned' }, 'Planned for'), planned, el('p', { class: 'field-hint' }, d.by_gateway ? 'It goes out at this time once you approve it. Empty means right after your yes.' : 'Only a reminder for you. You post this one by hand.'))
+              : null,
             isMail ? el('p', { class: 'field-hint' }, detail.career ? 'Your name is added below this text.' : 'Your signature, the stop line and your postal address are added below this text.') : null,
           ),
         ],
@@ -1464,7 +1502,8 @@
     }
 
     function openDraftDrawer(d: DraftView, alert = ''): void {
-      const state = DRAFT_STATUS[d.status] || { label: d.status, pill: 'pill--idle' };
+      const state = draftState(d);
+      const isPost = d.kind === 'post';
       const body: Child[] = [];
       if (alert) body.push(el('div', { class: 'notice notice--bad', role: 'alert' }, alert));
 
@@ -1476,15 +1515,15 @@
             el(
               'div',
               undefined,
-              el('strong', undefined, 'Nobody knows if this one arrived.'),
-              el('p', undefined, `${d.send_error || ''} Look in the Sent folder of your mailbox. It is never sent again by itself.`),
+              el('strong', undefined, d.kind === 'post' ? 'Nobody knows if this one is out.' : 'Nobody knows if this one arrived.'),
+              el('p', undefined, `${d.send_error || ''} ${d.kind === 'post' ? 'Look at the account itself. It is never posted again by itself.' : 'Look in the Sent folder of your mailbox. It is never sent again by itself.'}`),
               d.is_sample
                 ? null
                 : el(
                     'div',
                     { class: 'drawer__actions' },
-                    el('button', { type: 'button', class: 'btn btn--sm', onClick: () => void decideDraft(d, '/arrived', { arrived: true }, () => 'Saved as sent.') }, 'It arrived'),
-                    el('button', { type: 'button', class: 'btn btn--sm', onClick: () => void decideDraft(d, '/arrived', { arrived: false }, () => 'Back to waiting.') }, 'It did not arrive'),
+                    el('button', { type: 'button', class: 'btn btn--sm', onClick: () => void decideDraft(d, '/arrived', { arrived: true }, () => 'Saved.') }, d.kind === 'post' ? 'It is out' : 'It arrived'),
+                    el('button', { type: 'button', class: 'btn btn--sm', onClick: () => void decideDraft(d, '/arrived', { arrived: false }, () => 'Back to waiting.') }, d.kind === 'post' ? 'It is not out' : 'It did not arrive'),
                   ),
             ),
           ),
@@ -1520,10 +1559,11 @@
           { class: 'facts' },
           fact('Status', el('span', { class: `pill ${state.pill}` }, state.label)),
           fact('To', d.recipient),
-          fact('From', d.account),
-          fact('Subject', d.subject),
-          fact('Kind', d.step ? STEP_LABEL[d.step] : KIND_LABEL[d.kind] || d.kind),
-          fact('Sent', d.sent_at ? fmtDateTime(d.sent_at) : null),
+          fact(isPost ? 'Account' : 'From', isPost ? platformName(d.account) : d.account),
+          fact(isPost ? 'Title' : 'Subject', d.subject),
+          isPost ? null : fact('Kind', d.step ? STEP_LABEL[d.step] : KIND_LABEL[d.kind] || d.kind),
+          isPost && !d.sent_at ? fact('Planned for', d.planned_at ? plannedText(d.planned_at) : 'Right after your yes') : null,
+          fact(isPost ? 'Posted' : 'Sent', d.sent_at ? fmtDateTime(d.sent_at) : null),
         ),
         el('h3', undefined, !d.handled ? 'Draft text' : !open ? 'The text' : d.kind === 'message' || isForm(d) ? 'The text to paste' : 'Exactly what leaves'),
         el('div', { class: 'mail-text' }, d.final_text),
@@ -1554,17 +1594,30 @@
       }
 
       const copyBtn = (cls: string): HTMLElement =>
-        el('button', { type: 'button', class: cls, onClick: () => copyText(d.final_text, 'Copied. Paste it, send it, then press "I sent it".') }, 'Copy text');
+        el('button', { type: 'button', class: cls, onClick: () => copyText(d.final_text, isPost ? 'Copied. Paste it, post it, then press "I posted it".' : 'Copied. Paste it, send it, then press "I sent it".') }, 'Copy text');
       const foot: Child[] = [];
+      const shot = isPost ? detail.extra_items.find((s) => s.post_id === d.target_id && s.status === 'wanted') : undefined;
+      if (shot && (open || d.status === 'approved')) {
+        body.splice(
+          0,
+          0,
+          el('div', { class: 'notice notice--quiet' }, `This post wants a ${String(shot.media)}: ${String(shot.title)}. ${d.by_gateway ? 'What goes out by itself is text only. For a picture, copy the text and post it by hand.' : 'Add it when you post.'}`),
+        );
+      }
       if (!d.handled) {
-        foot.push(el('span', { class: 'muted' }, 'Approving these comes in a later version.'), copyBtn('btn btn--primary'));
+        foot.push(copyBtn('btn btn--primary'));
+      } else if (d.status === 'approved') {
+        body.unshift(el('div', { class: 'notice notice--quiet' }, `You approved this text. It goes out ${d.planned_at ? plannedText(d.planned_at) : 'in a moment'}. Until then you can take it back.`));
+        foot.push(el('span'), el('button', { type: 'button', class: 'btn', onClick: () => void decideDraft(d, '/take-back', {}, () => 'Taken back. It waits for you again.') }, 'Take it back'));
       } else if (open && d.is_sample) {
         foot.push(el('span', { class: 'muted' }, 'Sample data. It can never be sent.'), copyBtn('btn'));
       } else if (open) {
         const form = isForm(d);
-        const byHand = form || d.kind === 'message' || !detail.gateway_configured;
+        const byHand = form || d.kind === 'message' || (isPost ? !d.by_gateway : !detail.gateway_configured);
         if (form) {
           body.unshift(el('div', { class: 'notice notice--quiet' }, 'This goes on the form. Copy it, submit the form yourself, then press "I applied" on the job.'));
+        } else if (isPost && byHand) {
+          body.unshift(el('div', { class: 'notice notice--quiet' }, 'You post to this account by hand. Copy the text, post it, then press "I posted it".'));
         } else if (byHand && d.kind !== 'message') {
           body.unshift(
             el('div', { class: 'notice notice--quiet' }, 'No sending gateway is connected. Copy the text, send it from your own mailbox, then press "I sent it".'),
@@ -1580,9 +1633,10 @@
         } else if (byHand) {
           foot.push(
             copyBtn('btn btn--sm'),
-            el('button', { type: 'button', class: 'btn btn--primary', onClick: () => void decideDraft(d, '/sent-by-hand', { fingerprint: d.fingerprint }, () => 'Saved. Follow-ups count from today.') }, 'I sent it'),
+            el('button', { type: 'button', class: 'btn btn--primary', onClick: () => void decideDraft(d, '/sent-by-hand', { fingerprint: d.fingerprint }, () => (isPost ? 'Saved as posted.' : 'Saved. Follow-ups count from today.')) }, isPost ? 'I posted it' : 'I sent it'),
           );
         } else {
+          const later = isPost && d.planned_at !== null && new Date(d.planned_at).getTime() > Date.now();
           const go = el(
             'button',
             {
@@ -1591,13 +1645,13 @@
               disabled: !d.can_approve,
               onClick: () => {
                 go.disabled = true;
-                go.textContent = 'Sending...';
+                go.textContent = later ? 'Approving...' : 'Sending...';
                 void decideDraft(d, '/approve', { fingerprint: d.fingerprint }, (now) =>
-                  now.status === 'sent' ? 'Sent.' : now.status === 'unsure' ? 'We do not know if it arrived. Please check.' : 'Not sent. See why in the draft.',
+                  now.status === 'approved' && now.planned_at ? `Approved. It goes out ${plannedText(now.planned_at)}.` : now.status === 'sent' ? (isPost ? 'Posted.' : 'Sent.') : now.status === 'unsure' ? 'We do not know if it arrived. Please check.' : 'Not sent. See why in the draft.',
                 );
               },
             },
-            'Approve and send',
+            later ? 'Approve' : isPost ? 'Approve and post now' : 'Approve and send',
           );
           foot.push(go);
         }
@@ -1712,9 +1766,9 @@
     function draftRows(list: DraftView[]): HTMLElement {
       const rows = el('ul', { class: 'rows' });
       for (const d of list) {
-        const state = DRAFT_STATUS[d.status] || { label: d.status, pill: 'pill--idle' };
+        const state = draftState(d);
         const c = detail.work_items.find((i) => d.handled && i.id === d.target_id);
-        const about = [c ? String(c.company) : d.recipient || d.account, d.step ? STEP_LABEL[d.step] : ''].filter(Boolean).join(' · ');
+        const about = (d.kind === 'post' ? [platformName(d.account), d.planned_at && OPEN_DRAFT.includes(d.status) ? plannedText(d.planned_at) : ''] : [c ? String(c.company) : d.recipient || d.account, d.step ? STEP_LABEL[d.step] : '']).filter(Boolean).join(' · ');
         rows.append(
           el(
             'li',
@@ -1877,7 +1931,6 @@
     const PART_LABEL: Record<string, string> = { resume: 'Match with your resume', role: 'The role', pay: 'Pay', warnings: 'Warning signs', culture: 'Culture' };
     const JOB_MAIL_LABEL: Record<string, string> = { mail: 'They wrote', notice: 'Automatic message', out_of_office: 'Out of office', bounce: 'Bounced' };
     const SECTION_LABEL: Record<string, string> = { job: 'Job', project: 'Project', education: 'Education', skills: 'Skills', other: 'Other' };
-    const OPEN_DRAFT = ['waiting', 'returned', 'sending', 'unsure'];
 
     const jobState = (job: Record<string, unknown>): { label: string; pill: string } =>
       job.status === 'saved' && job.prepared_at ? { label: 'Ready to check', pill: 'pill--wait' } : JOB_STATUS[String(job.status)] || { label: String(job.status), pill: 'pill--idle' };
@@ -2282,6 +2335,229 @@
       if (requestedSub === 'job' && (toCheck[0] || live[0])) openJobDrawer(toCheck[0] || live[0]);
       else if (requestedSub === 'letter' && letter) openDraftDrawer(letter);
       else if (requestedSub === 'lines' && (page.resume.open || page.resume.approved)) openResumeForm((page.resume.open || page.resume.approved) as Resume);
+    }
+
+    /* Social: posts, photos, ideas, trends */
+
+    const TOPIC_LABEL: Record<string, string> = { work: 'Real work', news: 'News or opinion', funny: 'Small moment', launch: 'Launch' };
+    const TREND_LABEL: Record<string, string> = { creator: 'Creator', topic: 'Topic', script: 'Ready script' };
+    const NUMBER_LABEL: Record<string, string> = { impressions: 'Views', likes: 'Likes', comments: 'Comments', shares: 'Shares' };
+
+    async function socialAct(path: string, body: Record<string, unknown>, said: string): Promise<boolean> {
+      try {
+        await apiFetch(`/api/social/${path}`, { method: 'POST', body });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'That did not work.', true);
+        return false;
+      }
+      if (drawer.open) drawer.close();
+      showToast(said);
+      await refreshWaiting();
+      return true;
+    }
+
+    function socialRow(open: () => void, title: Child[], sub: string, side: Child[]): HTMLElement {
+      return el(
+        'li',
+        undefined,
+        el(
+          'button',
+          { type: 'button', class: 'row', onClick: open },
+          el('div', { class: 'row__main' }, el('strong', undefined, ...title), el('span', { class: 'row__sub' }, sub)),
+          el('div', { class: 'row__side' }, ...side),
+        ),
+      );
+    }
+
+    function openIdeaDrawer(p: Record<string, unknown>): void {
+      const foot: Child[] = p.is_sample
+        ? [el('span', { class: 'muted' }, 'Sample data.')]
+        : [
+            sureButton('Remove', 'Really remove it?', async () => { await socialAct(`posts/${String(p.id)}`, { action: 'remove' }, 'Removed.'); }),
+            actButton('Write it', 'btn btn--primary', () => socialAct(`posts/${String(p.id)}/write`, {}, 'On it. The draft comes in here.')),
+          ];
+      openDrawer(
+        String(p.title),
+        [
+          el('dl', { class: 'facts' }, fact('Account', p.platform ? platformName(p.platform) : 'Not picked yet'), fact('Kind', TOPIC_LABEL[String(p.topic)]), fact('From', p.added_by_owner ? 'You' : detail.display_name), fact('Saved', fmtDate(String(p.created_at)))),
+          p.notes ? renderProse(String(p.notes)) : null,
+        ],
+        foot,
+      );
+    }
+
+    function openAddIdea(page: SocialPage): void {
+      const idea = el('textarea', { id: 'idea-text', rows: '5', maxlength: '2000', placeholder: 'What happened, and what did you think about it?' });
+      const account = el('select', { id: 'idea-account' }, el('option', { value: '' }, 'You pick'), ...Object.entries(page.platforms).map(([key, item]) => el('option', { value: key }, item.label)));
+      openDrawer(
+        'Add an idea',
+        [
+          el('div', { class: 'form-stack' }, el('div', undefined, el('label', { for: 'idea-text' }, 'Your idea'), idea), el('div', undefined, el('label', { for: 'idea-account' }, 'Account'), account)),
+          el('p', { class: 'field-hint' }, 'It is written up by itself, once, within a few minutes. You approve the draft.'),
+        ],
+        [el('span'), actButton('Save', 'btn btn--primary', () => socialAct('ideas', { idea: idea.value, platform: account.value || null }, 'Saved.'))],
+      );
+      idea.focus();
+    }
+
+    function openShotDrawer(s: Record<string, unknown>): void {
+      const post = detail.work_items.find((p) => p.id === s.post_id);
+      const move = (status: string, label: string, cls: string): HTMLElement => actButton(label, cls, () => socialAct(`shots/${String(s.id)}`, { status }, status === 'done' ? 'Nice. Saved.' : 'Skipped.'));
+      openDrawer(
+        String(s.title),
+        [
+          el('dl', { class: 'facts' }, fact('Kind', s.media === 'clip' ? 'Clip' : 'Photo'), fact('Length', s.seconds ? `${String(s.seconds)} seconds` : null), fact('Hold the phone', s.hold ? String(s.hold) : null), fact('For the post', post ? String(post.title) : null)),
+          s.notes ? el('h3', undefined, 'What to show') : null,
+          s.notes ? renderProse(String(s.notes)) : null,
+        ],
+        s.is_sample ? [el('span', { class: 'muted' }, 'Sample data.')] : [move('skipped', 'Skip it', 'btn btn--sm'), move('done', 'I have it', 'btn btn--primary')],
+      );
+    }
+
+    function trendCard(t: SocialPage['trends'][number]): HTMLElement {
+      const href = safeHttps(t.url);
+      return el(
+        'article',
+        { class: 'trend' },
+        el('div', { class: 'trend__head' }, el('strong', undefined, t.title, samplePill(t.is_sample)), el('span', { class: 'pill pill--idle' }, TREND_LABEL[t.kind] || t.kind)),
+        t.numbers ? el('p', { class: 'muted' }, t.numbers) : null,
+        el('p', undefined, el('b', undefined, 'Why it worked: '), t.why),
+        el('p', undefined, el('b', undefined, 'For you: '), t.how),
+        t.script ? el('details', undefined, el('summary', undefined, 'The script'), el('div', { class: 'mail-text' }, t.script)) : null,
+        el(
+          'div',
+          { class: 'head__actions' },
+          href ? outLink(href, 'See it') : null,
+          t.is_sample ? null : actButton('Not for me', 'btn btn--sm', () => socialAct(`trends/${t.id}/no`, {}, 'Fine. It will not come back.')),
+          t.is_sample ? null : actButton('Write it', 'btn btn--sm', () => socialAct(`trends/${t.id}/write`, {}, 'On it. The draft comes in here.')),
+        ),
+      );
+    }
+
+    function openPostedDrawer(p: Record<string, unknown>): void {
+      const href = safeHttps(p.url);
+      const fields = Object.keys(NUMBER_LABEL).map((key) => ({ key, input: el('input', { id: `num-${key}`, type: 'number', min: '0', step: '1', inputmode: 'numeric', value: p[key] === null ? '' : String(p[key]) }) }));
+      const url = el('input', { id: 'num-url', type: 'url', maxlength: '1000', placeholder: 'https://', value: String(p.url || '') });
+      openDrawer(
+        String(p.title),
+        [
+          el('dl', { class: 'facts' }, fact('Account', platformName(p.platform)), fact('Kind', TOPIC_LABEL[String(p.topic)]), fact('Posted', p.posted_at ? fmtDateTime(String(p.posted_at)) : null), fact('Link', href ? outLink(href, 'Open the post') : null)),
+          el('div', { class: 'mail-text' }, String(p.body || '')),
+          el('h3', undefined, 'How did it do?'),
+          el(
+            'div',
+            { class: 'form-stack' },
+            el('div', { class: 'form-2' }, ...fields.map((f) => el('div', undefined, el('label', { for: `num-${f.key}` }, NUMBER_LABEL[f.key]), f.input))),
+            el('div', undefined, el('label', { for: 'num-url' }, 'Link to the post'), url),
+          ),
+        ],
+        p.is_sample
+          ? [el('span', { class: 'muted' }, 'Sample data.')]
+          : [el('span'), actButton('Save', 'btn btn--primary', () => socialAct(`posts/${String(p.id)}`, { action: 'numbers', url: url.value.trim(), ...Object.fromEntries(fields.map((f) => [f.key, f.input.value])) }, 'Saved.'))],
+      );
+    }
+
+    function openVoiceForm(): void {
+      const samples = el('textarea', { id: 'voice-samples', rows: '16', maxlength: '15000', placeholder: 'Posts, emails or messages you wrote yourself. Three or more is best.' });
+      openDrawer(
+        'Teach it your voice',
+        [el('label', { for: 'voice-samples' }, 'Your own texts'), samples, el('p', { class: 'field-hint' }, 'At least 200 characters. Take out names and anything private first. The result is one note you can read and change under Memory.')],
+        [el('span'), actButton('Learn from these', 'btn btn--primary', () => socialAct('voice', { samples: samples.value }, 'Reading them now.'))],
+      );
+      samples.focus();
+    }
+
+    function drawSocial(host: HTMLElement, page: SocialPage): void {
+      busyNotice(host);
+      const mine = detail.drafts.filter((d) => d.handled);
+      const waiting = mine.filter((d) => ['waiting', 'unsure', 'returned', 'sending'].includes(d.status));
+      const approved = mine.filter((d) => d.status === 'approved');
+      const past = mine.filter((d) => ['sent', 'sent_by_hand', 'dropped'].includes(d.status));
+      const shots = detail.extra_items.filter((s) => s.status === 'wanted');
+      const ideas = detail.work_items.filter((p) => p.status === 'idea');
+      const posted = detail.work_items.filter((p) => p.status === 'posted');
+      const count = (n: number, max: number): HTMLElement => el('span', { class: 'muted' }, `${n} of ${max}`);
+
+      if (!page.has_voice) {
+        host.append(
+          el(
+            'div',
+            { class: 'notice notice--quiet' },
+            el('span', undefined, 'It does not know how you write yet. Paste a few texts of your own and the drafts will sound like you.'),
+            el('button', { type: 'button', class: 'btn btn--sm', onClick: openVoiceForm }, 'Teach it your voice'),
+          ),
+        );
+      }
+      host.append(
+        el(
+          'div',
+          { class: 'card' },
+          el('div', { class: 'card__head' }, el('h2', undefined, 'Posts waiting on you'), count(waiting.filter((d) => !d.is_sample).length, page.limits.waiting)),
+          waiting.length ? draftRows(waiting) : el('p', { class: 'empty' }, 'Nothing waits for you.'),
+        ),
+      );
+      if (approved.length) host.append(el('div', { class: 'card' }, el('h2', undefined, 'Going out'), draftRows(approved)));
+      if (shots.length) {
+        host.append(
+          el(
+            'div',
+            { class: 'card' },
+            el('div', { class: 'card__head' }, el('h2', undefined, 'Photos and clips it needs'), count(shots.filter((s) => !s.is_sample).length, page.limits.shots)),
+            el('ul', { class: 'rows' }, ...shots.map((s) =>
+              socialRow(() => openShotDrawer(s), [String(s.title), samplePill(s.is_sample)], [s.media === 'clip' ? 'Clip' : 'Photo', s.seconds ? `${String(s.seconds)} seconds` : '', s.hold ? `hold it ${String(s.hold)}` : ''].filter(Boolean).join(' · '), [el('span', { class: 'pill pill--wait' }, 'Wanted')]))),
+          ),
+        );
+      }
+      host.append(
+        el(
+          'div',
+          { class: 'card' },
+          el('div', { class: 'card__head' }, el('h2', undefined, 'Ideas'), el('div', { class: 'head__actions' }, count(ideas.filter((p) => !p.is_sample).length, page.limits.ideas), el('button', { type: 'button', class: 'btn btn--sm', onClick: () => openAddIdea(page) }, 'Add an idea'))),
+          ideas.length
+            ? el('ul', { class: 'rows' }, ...ideas.map((p) =>
+                socialRow(() => openIdeaDrawer(p), [String(p.title), samplePill(p.is_sample)], String(p.notes || '').slice(0, 140), [el('span', { class: 'pill pill--idle' }, p.platform ? platformName(p.platform) : 'Any account'), el('div', undefined, fmtDate(String(p.created_at)))])))
+            : el('p', { class: 'empty' }, 'No open ideas. Anything that made you stop this week will do.'),
+        ),
+      );
+      if (page.trends.length) {
+        host.append(el('div', { class: 'card' }, el('h2', undefined, 'Trends for you'), el('p', { class: 'muted' }, 'Take the idea, never the words.'), el('div', { class: 'trends' }, ...page.trends.map(trendCard))));
+      }
+      if (posted.length) {
+        const averages = page.month.averages;
+        host.append(
+          el(
+            'div',
+            { class: 'card' },
+            el('h2', undefined, 'Posted'),
+            el('p', { class: 'muted' }, averages
+              ? `Average of the last 30 days: ${Object.entries(averages).map(([k, v]) => `${v} ${NUMBER_LABEL[k].toLowerCase()}`).join(', ')}.`
+              : `Open a post to add its numbers. Averages show from ${page.month.needed} posts on. ${page.month.counted} have numbers this month.`),
+            el('ul', { class: 'rows' }, ...posted.slice(0, 30).map((p) =>
+              socialRow(
+                () => openPostedDrawer(p),
+                [String(p.title), samplePill(p.is_sample)],
+                [platformName(p.platform), ...Object.keys(NUMBER_LABEL).filter((k) => p[k] !== null).map((k) => `${String(p[k])} ${NUMBER_LABEL[k].toLowerCase()}`)].join(' · '),
+                [el('div', undefined, p.posted_at ? fmtDate(String(p.posted_at)) : '')],
+              ))),
+          ),
+        );
+      }
+      if (page.has_voice) {
+        host.append(
+          el('div', { class: 'card' }, el('div', { class: 'card__head' }, el('h2', undefined, 'Your voice'), el('button', { type: 'button', class: 'btn btn--sm', onClick: openVoiceForm }, 'Add more texts')), el('p', { class: 'muted' }, 'Every draft is written with your voice file. Read or change it under Memory.')),
+        );
+      }
+      if (past.length) host.append(el('details', { class: 'card fold' }, el('summary', undefined, `Posted and dropped (${past.length})`), draftRows(past)));
+
+      // Direct links such as #employee/social/waiting/post, for a look and for screenshots.
+      const wanted: Record<string, DraftView | undefined> = {
+        post: waiting.find((d) => d.status === 'waiting'), changed: waiting.find((d) => d.previous), approved: approved[0], unsure: waiting.find((d) => d.status === 'unsure'),
+      };
+      const target = requestedSub ? wanted[requestedSub] : undefined;
+      if (target) openDraftDrawer(target);
+      else if (requestedSub === 'shot' && shots[0]) openShotDrawer(shots[0]);
+      else if (requestedSub === 'idea' && ideas[0]) openIdeaDrawer(ideas[0]);
+      else if (requestedSub === 'posted' && posted[0]) openPostedDrawer(posted[0]);
     }
 
     function drawOutreach(host: HTMLElement, page: OutreachPage): void {
@@ -3260,55 +3536,7 @@
 
         if (detail.outreach) drawOutreach(host, detail.outreach);
         if (detail.career) drawCareer(host, detail.career);
-        const waitingDrafts = detail.outreach || detail.career ? [] : detail.drafts.filter((d) => d.status === 'waiting' || d.status === 'unsure');
-        if (waitingDrafts.length) {
-          host.append(el('div', { class: 'card' }, el('h2', undefined, 'Drafts waiting on you'), draftRows(waitingDrafts)));
-        }
-
-        const wantedShots = detail.work_table === 'posts'
-          ? detail.extra_items.filter((s) => s.status === 'wanted')
-          : [];
-        if (wantedShots.length) {
-          const sList = el('ul', { class: 'rows' });
-          for (const shot of wantedShots) {
-            const title = String(shot.title || 'Photo or clip request');
-            const meta = [
-              String(shot.media || 'photo'),
-              shot.seconds ? `${String(shot.seconds)}s` : '',
-              shot.hold ? String(shot.hold) : '',
-            ].filter(Boolean).join(' · ');
-            sList.append(
-              el(
-                'li',
-                undefined,
-                el(
-                  'button',
-                  {
-                    type: 'button',
-                    class: 'row',
-                    onClick: () =>
-                      openDrawer(title, [
-                        el(
-                          'dl',
-                          { class: 'facts' },
-                          el('div', undefined, el('dt', undefined, 'Type'), el('dd', undefined, String(shot.media || 'photo'))),
-                          shot.seconds ? el('div', undefined, el('dt', undefined, 'Length'), el('dd', undefined, `${String(shot.seconds)} seconds`)) : null,
-                          shot.hold ? el('div', undefined, el('dt', undefined, 'Hold'), el('dd', undefined, String(shot.hold))) : null,
-                          el('div', undefined, el('dt', undefined, 'Status'), el('dd', undefined, String(shot.status || 'wanted'))),
-                        ),
-                        shot.notes ? el('h3', undefined, 'What to show') : null,
-                        shot.notes ? renderProse(String(shot.notes)) : null,
-                      ]),
-                  },
-                  el('div', { class: 'row__main' }, el('strong', undefined, title, samplePill(shot.is_sample)), el('span', { class: 'row__sub' }, meta)),
-                  el('div', { class: 'row__side' }, el('span', { class: 'pill pill--wait' }, 'wanted')),
-                ),
-              ),
-            );
-          }
-          host.append(el('div', { class: 'card' }, el('h2', undefined, 'Photo and clip requests'), sList));
-        }
-
+        if (detail.social) drawSocial(host, detail.social);
         if (detail.work_table === 'research') {
           const ideaInput = el('textarea', {
             id: 'research-idea-input',
@@ -3480,36 +3708,6 @@
             const target = detail.work_items.find((i) => i.verdict === 'build');
             if (target) openBuildBriefDrawer(target);
           }
-        } else if (detail.work_table && !detail.outreach && !detail.career && detail.work_items.length) {
-          const titles: Record<string, string> = { posts: 'Posts' };
-          const wList = el('ul', { class: 'rows' });
-          for (const item of detail.work_items) {
-            const title = String(item.title || item.company || 'Item');
-            const sub = String(item.reason || item.company || item.platform || item.pay || '');
-            wList.append(
-              el(
-                'li',
-                undefined,
-                el(
-                  'button',
-                  {
-                    type: 'button',
-                    class: 'row',
-                    onClick: () => {
-                      const factRows = Object.entries(item)
-                        .filter(([k, v]) => v !== null && v !== '' && !['id', 'is_sample', 'created_at', 'updated_at', 'score_parts'].includes(k))
-                        .slice(0, 10)
-                        .map(([k, v]) => el('div', undefined, el('dt', undefined, k.replace(/_/g, ' ')), el('dd', undefined, String(v))));
-                      openDrawer(title, [el('dl', { class: 'facts' }, ...factRows)]);
-                    },
-                  },
-                  el('div', { class: 'row__main' }, el('strong', undefined, title, samplePill(item.is_sample)), el('span', { class: 'row__sub' }, sub)),
-                  el('div', { class: 'row__side' }, el('span', { class: 'pill pill--idle' }, String(item.status || ''))),
-                ),
-              ),
-            );
-          }
-          host.append(el('div', { class: 'card' }, el('h2', undefined, titles[detail.work_table] || 'Items'), wList));
         }
 
         const passedItems = (detail.work_table === 'jobs' || detail.work_table === 'outreach')
@@ -3560,7 +3758,7 @@
           );
         }
 
-        if (!detail.career && !openQs.length && !waitingDrafts.length && !wantedShots.length && !detail.work_items.length && !passedItems.length) {
+        if (!detail.career && !detail.social && !openQs.length && !detail.work_items.length && !passedItems.length) {
           host.append(
             el(
               'div',

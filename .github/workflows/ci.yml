@@ -1,0 +1,81 @@
+name: Tests and Docker install check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: test-ci-password
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Type check
+        run: npm run typecheck
+      - name: Create throwaway test database
+        run: docker exec "${{ job.services.postgres.id }}" createdb -U postgres test_bae
+      - name: Build and run test suite
+        env:
+          TEST_DATABASE_URL: postgres://postgres:test-ci-password@localhost:5432/test_bae
+        run: npm test
+
+  readme-docker-install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Follow README Docker Compose setup from zero
+        run: |
+          cp .env.example .env
+          PG_PW=$(openssl rand -hex 24)
+          DASH_PW=$(openssl rand -hex 16)
+          SESS_SEC=$(openssl rand -hex 32)
+          sed -i "s|^POSTGRES_PASSWORD=$|POSTGRES_PASSWORD=${PG_PW}|" .env
+          sed -i "s|^DASHBOARD_PASSWORD=$|DASHBOARD_PASSWORD=${DASH_PW}|" .env
+          sed -i "s|^SESSION_SECRET=$|SESSION_SECRET=${SESS_SEC}|" .env
+          docker compose up -d --build
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/health | grep -q '"ok":true'; then
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:3000/health | grep -q '"ok":true'
+          docker compose exec -T app npm run sample:load
+          curl -fsS -c /tmp/cookies.txt -H 'Content-Type: application/json' \
+            -d "{\"password\":\"${DASH_PW}\"}" http://127.0.0.1:3000/api/login | grep -q '"ok":true'
+          curl -fsS -b /tmp/cookies.txt http://127.0.0.1:3000/api/team | grep -q 'Product Researcher'
+          curl -fsS -b /tmp/cookies.txt http://127.0.0.1:3000/api/employees/researcher | grep -q 'Shared invoice intake monitor'
+          curl -fsS -b /tmp/cookies.txt -H 'Content-Type: application/json' \
+            -d '{"timezone":"UTC","monthly_limit":20,"owner_profile":"Sample owner setup"}' \
+            http://127.0.0.1:3000/api/setup | grep -q '"setup_done":true'
+          DASHBOARD_PASSWORD="${DASH_PW}" SCREENSHOT_URL="http://127.0.0.1:3000" SCREENSHOT_DIR="ci-screenshots" \
+            node scripts/capture-screenshots.mjs
+          docker compose exec -T app npm run sample:clear
+          SAMPLE_AFTER=$(curl -fsS -b /tmp/cookies.txt http://127.0.0.1:3000/api/team)
+          echo "$SAMPLE_AFTER" | grep -q '"sample_count":0'
+          docker compose down -v
+      - name: Upload sample-data screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots
+          path: ci-screenshots/*.png
+          if-no-files-found: error

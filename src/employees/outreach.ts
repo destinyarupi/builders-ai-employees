@@ -1,0 +1,122 @@
+import { COMMON_NOTE_LIMITS } from './types';
+import type { EmployeeDefinition } from './types';
+
+export const outreach: EmployeeDefinition = {
+  id: 'outreach',
+  defaultTitle: 'Client Outreach',
+  shortRole: 'Companies with a fresh reason to write and a first email',
+  whatItBrings: 'Companies with a fresh reason to write to them, and the first email',
+  whatOwnerDoes: 'Approve each email',
+  avatar: '/avatars/outreach.svg',
+  needsAccounts: 'Works with Copy and "I sent it" right away. Add a postal address and an optional mailbox gateway to approve and send emails directly.',
+  skills: ['outreach', 'first-email'],
+  tools: ['save_company', 'save_draft', 'check_mailbox', 'weekly_numbers'],
+  routines: [
+    {
+      key: 'prospects',
+      name: 'Find new companies',
+      about: 'Finds up to five companies with a fresh, dated reason to write and drafts the first email.',
+      days: ['tue', 'thu'],
+      time: '08:00',
+    },
+    {
+      key: 'followups',
+      name: 'Write follow-ups that are due',
+      about: 'Checks for replies first, then writes due follow-ups. Skips at zero cost when none are due.',
+      days: ['mon', 'tue', 'wed', 'thu', 'fri'],
+      time: '09:00',
+    },
+    {
+      key: 'scoreboard',
+      name: 'Weekly numbers',
+      about: 'Counts sent messages, replies, calls, and leads, and suggests one adjustment for next week.',
+      days: ['fri'],
+      time: '15:00',
+    },
+  ],
+  noteLimits: {
+    ...COMMON_NOTE_LIMITS,
+  },
+  workTable: 'outreach',
+  setupQuestions: [
+    {
+      key: 'target_group',
+      label: 'Which group of businesses should it start with?',
+      suggested: 'Small businesses with 5 to 30 people in an industry you understand well.',
+      skipNote: 'Without this, it cannot search for matching companies until you name a group in chat.',
+      multiline: true,
+    },
+    {
+      key: 'countries',
+      label: 'Which countries may it write to?',
+      suggested: 'United States and United Kingdom (limited companies only in the UK).',
+      skipNote: 'Without this, outreach checks cannot verify local email rules for contacts.',
+    },
+    {
+      key: 'never_contact',
+      label: 'Who must it never contact?',
+      suggested: 'Your current employer, current clients, and anyone close to them.',
+      skipNote: 'Without this, it cannot automatically block companies close to you.',
+      multiline: true,
+    },
+    {
+      key: 'first_offer',
+      label: 'What is your first small offer and its price?',
+      suggested: 'One focused fix, delivered in a week, at a fixed price.',
+      skipNote: 'Without this, replies cannot explain what a simple first project looks like.',
+      multiline: true,
+    },
+    {
+      key: 'bigger_pricing',
+      label: 'What do bigger projects and monthly care cost? (Shared only when asked.)',
+      suggested: '',
+      skipNote: 'Without this, it will ask you before quoting bigger work.',
+      multiline: true,
+    },
+    {
+      key: 'free_step',
+      label: 'What can you offer for free as a first step?',
+      suggested: 'A 2-minute video showing what is broken, sent only to people who reply.',
+      skipNote: 'Without this, emails will end with a plain question instead of an offer.',
+    },
+    {
+      key: 'client_capacity',
+      label: 'How many clients can you take at the same time?',
+      suggested: '2',
+      skipNote: 'Without this, it will not know when your schedule is full.',
+    },
+    {
+      key: 'past_work',
+      label: 'Which past work may it mention, and which names must stay out?',
+      suggested: '',
+      skipNote: 'Without this, drafts can only reference the general proof from workspace setup.',
+      multiline: true,
+    },
+    {
+      key: 'known_tools',
+      label: 'Which tools do you really know?',
+      suggested: '',
+      skipNote: 'Without this, it will avoid naming specific tools in outreach drafts.',
+      multiline: true,
+    },
+    {
+      key: 'weekly_companies',
+      label: 'How many new companies a week?',
+      suggested: '10',
+      skipNote: 'Without this, the default of 10 new companies a week (5 per run) applies.',
+    },
+    {
+      key: 'interested_flow',
+      label: 'What happens when someone is interested?',
+      suggested: 'Draft a reply for approval. Add a booking link only if you want calls.',
+      skipNote: 'Without this, it always drafts a plain reply waiting for your approval.',
+    },
+    {
+      key: 'postal_address',
+      label: 'Which postal address goes in the email footer?',
+      suggested: '',
+      skipNote: 'Without a postal address, outreach emails cannot be approved for sending.',
+      multiline: true,
+    },
+  ],
+};

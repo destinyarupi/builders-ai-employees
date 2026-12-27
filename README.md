@@ -76,10 +76,10 @@ Give them your own names and pictures in Settings.
 | :-: | --- | --- | --- | --- | --- |
 | 🔍 | **Product Researcher** | Reads public APIs and the web to find problems people would pay to solve, and tracks your watchlist | Mon 08:00 (watchlist), Fri 08:00 (full report) | One Build or Drop report with opened proof links and a copyable build brief | **Ready** |
 | ✉️ | **Client Outreach** | Finds businesses with a fresh, dated reason to write and checks replies before follow-ups | Tue & Thu 08:00 (new companies), weekdays 09:00 (follow-ups), Fri 15:00 (weekly numbers) | First emails, follow-ups and answers waiting for your approval | **Ready** |
-| 💼 | **Career Manager** | Searches public job boards and watched company pages, scores roles on the server, and fits your resume | Weekdays 07:30 (search), Mon/Wed/Fri 09:00 (follow-ups) | Fitted PDF resume, short letter, form answers, and recruiter draft | *Coming* |
+| 💼 | **Career Manager** | Searches public job boards and watched company pages, scores roles on the server, and fits your resume | Weekdays 07:30 (search), Mon/Wed/Fri 09:00 (follow-ups) | Fitted PDF resume, short letter, form answers, and recruiter draft | **Ready** |
 | ✍️ | **Social Media Manager** | Turns your weekly updates and web trends into post ideas and drafts in your own voice | Mon 05:30 (trends), Sun/Tue/Thu & Mon/Wed 06:30 (drafts), Fri 16:00 (review) | Platform drafts and photo or clip requests waiting for your approval | *Coming* |
 
-All four employees already support live chats, shared log notes, questions to you, asking a colleague, and setup answers. The routines and special tools of the Career Manager and the Social Media Manager are still being built.
+All four employees already support live chats, shared log notes, questions to you, asking a colleague, and setup answers. The routines and special tools of the Social Media Manager are still being built.
 
 <a name="see-it"></a>
 
@@ -213,6 +213,7 @@ These are rules in server code, not polite lines in a prompt:
 
 - **Never send without you:** no employee has a tool that sends emails, publishes posts, pays money, or deletes outside records, and no setting adds one.
 - **Never submit job forms automatically:** Career Manager prepares materials for you to review and submit yourself.
+- **No invented numbers or tools on your resume:** [`src/claims.ts`](src/claims.ts) refuses a number or a known tool that is not in the resume lines you approved. It cannot judge every sentence, so still read what you send.
 - **Never scrape LinkedIn or sites that forbid automation:** server fetches are restricted by host allowlist to official public APIs (currently Hacker News and Stack Exchange).
 - **Never invent a proof link:** `save_finding` refuses any URL that was not actually opened during the current run, or any quote not found in that opened page's text.
 
@@ -363,7 +364,7 @@ GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs two
 
 <br>
 
-- **Career Manager and Social Media Manager tools and routines:** still being built. See [`docs/spec.md`](docs/spec.md) for the full roadmap.
+- **Social Media Manager tools and routines:** still being built. See [`docs/spec.md`](docs/spec.md) for the full roadmap.
 - **YouTube, Instagram, and X reading APIs, and voice notes:** left out of this version. Social trends use web search only.
 - **Autopilot sending or automatic job form submission:** intentionally omitted. Approval stays manual on the server.
 - **Multi-user accounts:** built as a single-owner workspace with one password.

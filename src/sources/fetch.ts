@@ -8,6 +8,16 @@ import { HttpError } from '../http';
 export const ALLOWED_SOURCE_HOSTS: ReadonlySet<string> = new Set([
   'hn.algolia.com',
   'api.stackexchange.com',
+  // Job feeds for Career Manager, see jobs.ts.
+  'himalayas.app',
+  'remotive.com',
+  'remoteok.com',
+  'jobicy.com',
+  'www.arbeitnow.com',
+  'boards-api.greenhouse.io',
+  'api.lever.co',
+  'api.eu.lever.co',
+  'api.ashbyhq.com',
 ]);
 
 export const SOURCE_TIMEOUT_MS = 10_000;
@@ -21,7 +31,7 @@ export interface RawFetchResult {
   body: string;
 }
 
-export type SourceFetcher = (url: string, signal: AbortSignal) => Promise<RawFetchResult>;
+export type SourceFetcher = (url: string, signal: AbortSignal, maxBytes: number) => Promise<RawFetchResult>;
 
 let testFetcher: SourceFetcher | null = null;
 
@@ -84,7 +94,7 @@ async function readLimitedText(res: Response, maxBytes: number): Promise<string>
   return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
 }
 
-async function defaultFetch(url: string, signal: AbortSignal): Promise<RawFetchResult> {
+async function defaultFetch(url: string, signal: AbortSignal, maxBytes: number): Promise<RawFetchResult> {
   const res = await fetch(url, {
     method: 'GET',
     redirect: 'manual',
@@ -103,7 +113,7 @@ async function defaultFetch(url: string, signal: AbortSignal): Promise<RawFetchR
     await res.body?.cancel().catch(() => {});
     return { status: res.status, headers, body: '' };
   }
-  const body = await readLimitedText(res, SOURCE_MAX_BYTES);
+  const body = await readLimitedText(res, maxBytes);
   return { status: res.status, headers, body };
 }
 
@@ -116,7 +126,7 @@ export interface SourceFetchResponse {
 
 export async function fetchAllowedSource(
   rawUrl: string,
-  options: { timeoutMs?: number; skipCache?: boolean } = {},
+  options: { timeoutMs?: number; skipCache?: boolean; maxBytes?: number } = {},
 ): Promise<SourceFetchResponse> {
   const initial = validateAllowedSourceUrl(rawUrl);
   const cacheKey = initial.href;
@@ -138,6 +148,7 @@ export async function fetchAllowedSource(
 
   const fetcher = testFetcher || defaultFetch;
   const timeoutMs = options.timeoutMs ?? SOURCE_TIMEOUT_MS;
+  const maxBytes = options.maxBytes ?? SOURCE_MAX_BYTES;
   let currentUrl = initial.href;
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -146,7 +157,7 @@ export async function fetchAllowedSource(
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let result: RawFetchResult;
     try {
-      result = await fetcher(currentUrl, controller.signal);
+      result = await fetcher(currentUrl, controller.signal, maxBytes);
     } catch (err) {
       if (err instanceof HttpError) throw err;
       const isAbort = err instanceof Error && err.name === 'AbortError';
@@ -155,8 +166,8 @@ export async function fetchAllowedSource(
       clearTimeout(timer);
     }
 
-    if (result.body.length > SOURCE_MAX_BYTES) {
-      throw new HttpError(502, `Source response exceeded the ${SOURCE_MAX_BYTES}-byte limit.`);
+    if (result.body.length > maxBytes) {
+      throw new HttpError(502, `Source response exceeded the ${maxBytes}-byte limit.`);
     }
 
     if (result.status >= 300 && result.status < 400) {

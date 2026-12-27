@@ -150,6 +150,35 @@
     numbers_are_sample: boolean;
   }
 
+  interface ResumeEntry {
+    section: string;
+    title: string;
+    company: string | null;
+    place: string | null;
+    dates: string | null;
+    lines: Array<{ id?: number; text: string }>;
+  }
+
+  interface Resume {
+    id: number;
+    file_name: string;
+    status: string;
+    header: { name?: string; email?: string | null; phone?: string | null; place?: string | null; links?: string[] };
+    approved_at: string | null;
+    is_sample: boolean;
+    created_at: string;
+    entries: ResumeEntry[];
+  }
+
+  interface CareerPage {
+    resumes: Array<{ job_id: number; file_name: string; headline: string; summary: string; lines: ResumeEntry[]; created_at: string }>;
+    mail: Array<{ id: number; job_id: number; sender: string; subject: string | null; body: string; kind: string; handled: boolean; received_at: string }>;
+    resume: { approved: Resume | null; open: Resume | null };
+    mailbox: { connected: boolean; checked_at: string | null; error: string | null };
+    weights: Record<string, number>;
+    limits: { waiting: number; follow_ups: number };
+  }
+
   interface EmployeeDetail {
     id: string;
     default_title: string;
@@ -171,6 +200,7 @@
     setup_questions: SetupQuestion[];
     setup_note: { text: string; links: Array<{ label: string; url: string }> } | null;
     outreach?: OutreachPage;
+    career?: CareerPage;
     setup_answers: Record<string, string>;
     research_limits?: {
       max_v1_days: number;
@@ -1258,8 +1288,12 @@
       dropped: { label: 'Dropped', pill: 'pill--idle' },
     };
 
+    const KIND_LABEL: Record<string, string> = { letter: 'Letter', answers: 'Form answers' };
+    // Texts for an application form. The owner copies them, and they count as used with "I applied".
+    const isForm = (d: DraftView): boolean => d.kind in KIND_LABEL;
+
     function draftTitle(d: DraftView): string {
-      return d.subject || (d.step ? STEP_LABEL[d.step] : `${d.kind} draft`);
+      return d.subject || KIND_LABEL[d.kind] || (d.step ? STEP_LABEL[d.step] : `${d.kind} draft`);
     }
 
     function fact(label: string, value: Child): HTMLElement | null {
@@ -1391,7 +1425,7 @@
         note.focus();
         return;
       }
-      const isMail = d.kind !== 'message';
+      const isMail = d.kind !== 'message' && !isForm(d);
       const to = el('input', { id: 'draft-to', type: 'email', value: d.recipient || '', maxlength: '320' });
       const subject = el('input', { id: 'draft-subject', type: 'text', value: d.subject || '', maxlength: '200' });
       const text = el('textarea', { id: 'draft-body', rows: '12', maxlength: '20000' });
@@ -1422,7 +1456,7 @@
             isMail ? el('div', undefined, el('label', { for: 'draft-to' }, 'To'), to) : null,
             isMail ? el('div', undefined, el('label', { for: 'draft-subject' }, 'Subject'), subject) : null,
             el('div', undefined, el('label', { for: 'draft-body' }, 'Text'), text),
-            isMail ? el('p', { class: 'field-hint' }, 'Your signature, the stop line and your postal address are added below this text.') : null,
+            isMail ? el('p', { class: 'field-hint' }, detail.career ? 'Your name is added below this text.' : 'Your signature, the stop line and your postal address are added below this text.') : null,
           ),
         ],
         [cancel, save],
@@ -1469,7 +1503,7 @@
               'span',
               undefined,
               `${d.problem.text} `,
-              d.problem.setup_field ? el('a', { class: 'link--inline', href: `#start/${id}/${d.problem.setup_field}` }, 'Add it now') : null,
+              d.problem.setup_field ? el('a', { class: 'link--inline', href: d.problem.setup_field === 'owner_name' ? '#settings' : `#start/${id}/${d.problem.setup_field}` }, 'Add it now') : null,
             ),
           ),
         );
@@ -1488,10 +1522,10 @@
           fact('To', d.recipient),
           fact('From', d.account),
           fact('Subject', d.subject),
-          fact('Step', d.step ? STEP_LABEL[d.step] : d.kind),
+          fact('Kind', d.step ? STEP_LABEL[d.step] : KIND_LABEL[d.kind] || d.kind),
           fact('Sent', d.sent_at ? fmtDateTime(d.sent_at) : null),
         ),
-        el('h3', undefined, !d.handled ? 'Draft text' : !open ? 'The text' : d.kind === 'message' ? 'The text to paste' : 'Exactly what leaves'),
+        el('h3', undefined, !d.handled ? 'Draft text' : !open ? 'The text' : d.kind === 'message' || isForm(d) ? 'The text to paste' : 'Exactly what leaves'),
         el('div', { class: 'mail-text' }, d.final_text),
       );
       if (d.previous && open) {
@@ -1527,8 +1561,11 @@
       } else if (open && d.is_sample) {
         foot.push(el('span', { class: 'muted' }, 'Sample data. It can never be sent.'), copyBtn('btn'));
       } else if (open) {
-        const byHand = d.kind === 'message' || !detail.gateway_configured;
-        if (byHand && d.kind !== 'message') {
+        const form = isForm(d);
+        const byHand = form || d.kind === 'message' || !detail.gateway_configured;
+        if (form) {
+          body.unshift(el('div', { class: 'notice notice--quiet' }, 'This goes on the form. Copy it, submit the form yourself, then press "I applied" on the job.'));
+        } else if (byHand && d.kind !== 'message') {
           body.unshift(
             el('div', { class: 'notice notice--quiet' }, 'No sending gateway is connected. Copy the text, send it from your own mailbox, then press "I sent it".'),
           );
@@ -1538,7 +1575,9 @@
           el('button', { type: 'button', class: 'btn btn--sm', onClick: () => openDraftForm(d, 'back') }, 'Send back'),
           el('button', { type: 'button', class: 'btn btn--sm', onClick: () => openDraftForm(d, 'edit') }, 'Edit'),
         );
-        if (byHand) {
+        if (form) {
+          foot.push(el('button', { type: 'button', class: 'btn btn--primary', onClick: () => copyText(d.final_text, 'Copied. Paste it into the form.') }, 'Copy text'));
+        } else if (byHand) {
           foot.push(
             copyBtn('btn btn--sm'),
             el('button', { type: 'button', class: 'btn btn--primary', onClick: () => void decideDraft(d, '/sent-by-hand', { fingerprint: d.fingerprint }, () => 'Saved. Follow-ups count from today.') }, 'I sent it'),
@@ -1772,7 +1811,8 @@
       name.focus();
     }
 
-    function drawOutreach(host: HTMLElement, page: OutreachPage): void {
+    // While a run works, the page looks again by itself and shows what came out.
+    function busyNotice(host: HTMLElement): boolean {
       const isBusy = (d: EmployeeDetail): boolean => d.chats.some((c) => !c.is_sample && (c.status === 'working' || c.status === 'queued'));
       if (isBusy(detail)) {
         host.append(
@@ -1789,6 +1829,463 @@
         };
         lookAgain();
       }
+      return isBusy(detail);
+    }
+
+    function mailboxText(box: OutreachPage['mailbox']): string {
+      return !box.connected
+        ? 'No mailbox is connected, so you tell it when someone answers.'
+        : box.error
+          ? `The mailbox could not be read. ${box.error}`
+          : box.checked_at
+            ? `Mailbox read ${fmtDateTime(box.checked_at)}.`
+            : 'The mailbox is read once an hour.';
+    }
+
+    function checkMailButton(path: string): HTMLButtonElement {
+      const checkBtn = el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn--sm',
+          onClick: async () => {
+            checkBtn.disabled = true;
+            try {
+              const res = await apiFetch<{ ok: boolean; found?: number; reason?: string }>(path, { method: 'POST', body: {} });
+              showToast(res.ok ? (res.found ? `${res.found} new.` : 'No new answers.') : res.reason || 'Could not read the mailbox.', !res.ok);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Could not read the mailbox.', true);
+            }
+            await refreshWaiting();
+          },
+        },
+        'Check mail now',
+      );
+      return checkBtn;
+    }
+
+    /* Career: the resume, applications, jobs */
+
+    const JOB_STATUS: Record<string, { label: string; pill: string }> = {
+      saved: { label: 'Saved', pill: 'pill--idle' },
+      applied: { label: 'Applied', pill: 'pill--wait' },
+      interview: { label: 'Interview', pill: 'pill--active' },
+      offer: { label: 'Offer', pill: 'pill--active' },
+      rejected: { label: 'They said no', pill: 'pill--idle' },
+      withdrawn: { label: 'Not for you', pill: 'pill--idle' },
+    };
+    const PART_LABEL: Record<string, string> = { resume: 'Match with your resume', role: 'The role', pay: 'Pay', warnings: 'Warning signs', culture: 'Culture' };
+    const JOB_MAIL_LABEL: Record<string, string> = { mail: 'They wrote', notice: 'Automatic message', out_of_office: 'Out of office', bounce: 'Bounced' };
+    const SECTION_LABEL: Record<string, string> = { job: 'Job', project: 'Project', education: 'Education', skills: 'Skills', other: 'Other' };
+    const OPEN_DRAFT = ['waiting', 'returned', 'sending', 'unsure'];
+
+    const jobState = (job: Record<string, unknown>): { label: string; pill: string } =>
+      job.status === 'saved' && job.prepared_at ? { label: 'Ready to check', pill: 'pill--wait' } : JOB_STATUS[String(job.status)] || { label: String(job.status), pill: 'pill--idle' };
+
+    function outLink(href: string, label: string): HTMLElement {
+      return el('a', { class: 'link--inline', href, target: '_blank', rel: 'noopener noreferrer' }, label);
+    }
+
+    // One change on the career side. The page is drawn again after it.
+    async function careerAct(path: string, body: Record<string, unknown> | null, said: string, method = 'POST'): Promise<boolean> {
+      try {
+        await apiFetch(`/api/jobs/${path}`, { method, ...(body ? { body } : {}) });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'That did not work.', true);
+        return false;
+      }
+      if (drawer.open) drawer.close();
+      showToast(said);
+      await refreshWaiting();
+      return true;
+    }
+
+    // Buttons that start something wait for the answer, so a double click cannot start it twice.
+    function actButton(label: string, cls: string, act: () => Promise<boolean>): HTMLButtonElement {
+      const btn = el(
+        'button',
+        {
+          type: 'button',
+          class: cls,
+          onClick: async () => {
+            btn.disabled = true;
+            if (!(await act())) btn.disabled = false;
+          },
+        },
+        label,
+      );
+      return btn;
+    }
+
+    function entryList(entries: ResumeEntry[]): HTMLElement {
+      return el(
+        'div',
+        { class: 'entries' },
+        ...entries.map((e) =>
+          el(
+            'div',
+            undefined,
+            el('strong', undefined, [e.title, e.company].filter(Boolean).join(', ')),
+            el('span', { class: 'row__sub' }, [SECTION_LABEL[e.section], e.place, e.dates].filter(Boolean).join(' · ')),
+            el('ul', undefined, ...e.lines.map((l) => el('li', undefined, l.text))),
+          ),
+        ),
+      );
+    }
+
+    function openResumeForm(resume: Resume): void {
+      if (resume.is_sample) {
+        openDrawer('Your resume, line by line', [el('p', { class: 'muted' }, 'Sample data. Upload your own resume to replace it.'), entryList(resume.entries)]);
+        return;
+      }
+      const h = resume.header;
+      const input = (name: string, value: string | null | undefined, max: number): HTMLInputElement => el('input', { id: `rs-${name}`, type: 'text', value: value || '', maxlength: String(max) });
+      const row = (label: string, field: HTMLElement): HTMLElement => el('div', undefined, el('label', { for: field.id }, label), field);
+      const name = input('name', h.name, 120);
+      const email = input('email', h.email, 320);
+      const phone = input('phone', h.phone, 60);
+      const place = input('place', h.place, 120);
+      const links = input('links', (h.links || []).join(', '), 1200);
+
+      let serial = 0;
+      const forms: Array<{ node: HTMLElement; read: () => ResumeEntry }> = [];
+      const list = el('div', { class: 'entry-forms' });
+      const addEntry = (e: ResumeEntry): void => {
+        const n = ++serial;
+        const section = el('select', { id: `rs-section-${n}` }, ...Object.entries(SECTION_LABEL).map(([k, label]) => el('option', { value: k, selected: k === e.section }, label)));
+        const title = input(`title-${n}`, e.title, 160);
+        const company = input(`company-${n}`, e.company, 160);
+        const where = input(`place-${n}`, e.place, 120);
+        const dates = input(`dates-${n}`, e.dates, 80);
+        const lines = el('textarea', { id: `rs-lines-${n}`, rows: String(Math.min(12, Math.max(3, e.lines.length * 2))), maxlength: '20000' });
+        lines.value = e.lines.map((l) => l.text).join('\n');
+        const form = {
+          node: el(
+            'fieldset',
+            { class: 'entry-form' },
+            el('legend', { class: 'visually-hidden' }, e.title || 'New entry'),
+            el('div', { class: 'form-2' }, row('Kind', section), row('Title', title), row('Company or school', company), row('Place', where), row('Dates', dates)),
+            row('Lines, one on each line', lines),
+            el('div', undefined, el('button', { type: 'button', class: 'btn btn--danger btn--sm', onClick: () => { forms.splice(forms.indexOf(form), 1); form.node.remove(); } }, 'Remove this entry')),
+          ),
+          read: (): ResumeEntry => ({
+            section: section.value, title: title.value, company: company.value, place: where.value, dates: dates.value,
+            lines: lines.value.split('\n').filter((l) => l.trim()).map((text) => ({ text })),
+          }),
+        };
+        forms.push(form);
+        list.append(form.node);
+      };
+      resume.entries.forEach(addEntry);
+
+      openDrawer(
+        resume.status === 'approved' ? 'Your resume, line by line' : 'Check every line',
+        [
+          el('div', { class: 'notice notice--quiet' }, 'Only what stands here can ever be claimed in your name. Fix what is wrong, add what is missing, take out what you would not say in an interview.'),
+          el('div', { class: 'form-2' }, row('Name', name), row('Email', email), row('Phone', phone), row('Place', place), row('Links, with a comma between them', links)),
+          list,
+          el('div', undefined, el('button', { type: 'button', class: 'btn btn--sm', onClick: () => addEntry({ section: 'job', title: '', company: '', place: '', dates: '', lines: [] }) }, 'Add an entry')),
+        ],
+        [
+          el('span', { class: 'muted' }, 'You say these lines are true.'),
+          actButton(resume.status === 'approved' ? 'Save the lines' : 'Approve the lines', 'btn btn--primary', () =>
+            careerAct(
+              'resume',
+              {
+                id: resume.id,
+                header: { name: name.value, email: email.value, phone: phone.value, place: place.value, links: links.value.split(',').map((l) => l.trim()).filter(Boolean) },
+                entries: forms.map((f) => f.read()),
+              },
+              'Saved. Every application is held against these lines.',
+              'PUT',
+            ),
+          ),
+        ],
+      );
+    }
+
+    function openPasteForm(): void {
+      const text = el('textarea', { id: 'resume-text', rows: '16', maxlength: '60000' });
+      openDrawer(
+        'Paste your resume',
+        [el('label', { for: 'resume-text' }, 'The whole text'), text, el('p', { class: 'field-hint' }, 'Claude sorts it into lines and changes nothing. You check them before anything is used.')],
+        [el('span'), actButton('Read it', 'btn btn--primary', () => careerAct('resume', { text: text.value }, 'Reading it now. The lines come in here.'))],
+      );
+      text.focus();
+    }
+
+    function uploadButton(label: string, cls: string): HTMLElement {
+      const file = el('input', {
+        type: 'file',
+        accept: 'application/pdf,.pdf',
+        class: 'visually-hidden',
+        onChange: () => {
+          const chosen = file.files?.[0];
+          file.value = '';
+          if (!chosen) return;
+          if (chosen.size > 5 * 1024 * 1024) {
+            showToast('The file is larger than 5 MB.', true);
+            return;
+          }
+          const reader = new FileReader();
+          reader.onerror = () => showToast('Your browser could not read that file.', true);
+          reader.onload = () => void careerAct('resume', { file_name: chosen.name, data: String(reader.result).split(',')[1] || '' }, 'Reading it now. The lines come in here.');
+          reader.readAsDataURL(chosen);
+        },
+      });
+      return el('label', { class: `${cls} btn--file` }, label, file);
+    }
+
+    function resumeCard(page: CareerPage, busy: boolean): HTMLElement {
+      const { approved, open } = page.resume;
+      const paste = el('button', { type: 'button', class: 'btn btn--sm', onClick: openPasteForm }, 'Paste text');
+      const remove = sureButton('Remove', 'Really delete it?', async () => {
+        await careerAct('resume', null, 'Your resume is deleted.', 'DELETE');
+      });
+      const count = (r: Resume): number => r.entries.reduce((n, e) => n + e.lines.length, 0);
+      const card = el('div', { class: 'card' }, el('h2', undefined, 'Your resume', approved?.is_sample || open?.is_sample ? ' ' : null, samplePill(Boolean(approved?.is_sample || open?.is_sample))));
+      if (open?.status === 'review') {
+        card.append(
+          el(
+            'div',
+            { class: 'notice notice--warn' },
+            el('span', undefined, el('strong', undefined, `${count(open)} lines wait for your check.`), ' Nothing is claimed from them before that.'),
+            el('button', { type: 'button', class: 'btn btn--primary btn--sm', onClick: () => openResumeForm(open) }, 'Check the lines'),
+          ),
+        );
+      } else if (open) {
+        card.append(
+          busy
+            ? el('div', { class: 'notice notice--quiet' }, `Reading ${open.file_name} now. This takes a minute.`)
+            : el(
+                'div',
+                { class: 'notice notice--warn' },
+                el('span', undefined, `${open.file_name} was not read to the end.`),
+                actButton('Read it again', 'btn btn--sm', () => careerAct('resume/read', {}, 'Reading it again.')),
+              ),
+        );
+      }
+      if (approved) {
+        card.append(
+          el('p', undefined, `${count(approved)} approved lines from ${approved.file_name}${approved.approved_at ? `, checked ${fmtDate(approved.approved_at)}` : ''}. Every number and tool in an application is held against them.`),
+          el(
+            'div',
+            { class: 'head__actions card__actions' },
+            el('button', { type: 'button', class: 'btn btn--sm', onClick: () => openResumeForm(approved) }, approved.is_sample ? 'See the lines' : 'See or change the lines'),
+            uploadButton(approved.is_sample ? 'Upload yours' : 'Upload a new one', 'btn btn--sm'),
+            paste,
+            approved.is_sample ? null : remove,
+          ),
+        );
+      } else {
+        card.append(
+          open ? '' : el('p', undefined, 'Start here. Upload it once as a PDF, check the lines, and every application is built from them. The file stays in your own database. Claude reads it once.'),
+          el('div', { class: 'head__actions card__actions' }, uploadButton(open ? 'Upload another' : 'Upload a PDF', open ? 'btn btn--sm' : 'btn btn--primary btn--sm'), paste, open && !open.is_sample ? remove : null),
+        );
+      }
+      return card;
+    }
+
+    function openPrepareForm(job: Record<string, unknown>): void {
+      const first = !job.prepared_at;
+      const questions = el('textarea', { id: 'job-questions', rows: '8', maxlength: '6000', placeholder: 'One question on each line, as the form writes them.' });
+      const note = el('textarea', { id: 'job-note', rows: '3', maxlength: '1500' });
+      openDrawer(
+        first ? `Prepare ${String(job.company)}` : `More for ${String(job.company)}`,
+        [
+          el('p', undefined, first ? 'You get a fitted resume as PDF and a letter. Paste the questions of the form too, if it has any.' : 'Paste questions from the form, or say what should change.'),
+          el('div', { class: 'form-stack' },
+            el('div', undefined, el('label', { for: 'job-questions' }, 'Questions on the form (optional)'), questions),
+            el('div', undefined, el('label', { for: 'job-note' }, 'Your note (optional)'), note)),
+          el('p', { class: 'field-hint' }, 'What only you can know comes back as "Your call".'),
+        ],
+        [
+          el('button', { type: 'button', class: 'btn btn--sm', onClick: () => openJobDrawer(job) }, 'Back'),
+          actButton('Prepare it', 'btn btn--primary', () => careerAct(`${String(job.id)}/prepare`, { questions: questions.value, note: note.value }, 'On it. Everything comes in here.')),
+        ],
+      );
+    }
+
+    function openJobNote(job: Record<string, unknown>): void {
+      const note = el('textarea', { id: 'job-own-note', rows: '5', maxlength: '2000' });
+      note.value = String(job.notes || '');
+      openDrawer(
+        `Your note on ${String(job.company)}`,
+        [el('label', { for: 'job-own-note' }, 'Note'), note, el('p', { class: 'field-hint' }, 'It is read before anything is written for this job.')],
+        [
+          el('button', { type: 'button', class: 'btn btn--sm', onClick: () => openJobDrawer(job) }, 'Back'),
+          actButton('Save', 'btn btn--primary', () => careerAct(String(job.id), { action: 'note', note: note.value }, 'Saved.')),
+        ],
+      );
+    }
+
+    function openJobDrawer(job: Record<string, unknown>): void {
+      const page = detail.career as CareerPage;
+      const state = jobState(job);
+      const link = safeHttps(job.url);
+      const fitted = page.resumes.find((r) => r.job_id === job.id);
+      const mails = page.mail.filter((m) => m.job_id === job.id);
+      const texts = detail.drafts.filter((d) => d.handled && d.target_id === job.id);
+      const current = texts.filter((d) => d.status !== 'dropped');
+      const body: Child[] = [
+        el(
+          'dl',
+          { class: 'facts' },
+          fact('Status', el('span', { class: `pill ${state.pill}` }, state.label)),
+          fact('Score', job.score === null ? null : `${Number(job.score).toFixed(1)} of 5`),
+          fact('Place', job.place ? String(job.place) : 'The post does not say'),
+          fact('Pay', job.pay ? String(job.pay) : 'The post does not say'),
+          fact('Posted', job.posted_on ? fmtDate(String(job.posted_on)) : null),
+          fact('Post', link ? outLink(link, job.source ? `Open it on ${String(job.source)}` : 'Open the post') : null),
+          fact('Contact', [job.contact, job.contact_role, job.email].filter(Boolean).map(String).join(', ')),
+          fact('Applied', job.sent_on ? fmtDate(String(job.sent_on)) : null),
+          fact('Follow-ups sent', job.status === 'applied' ? `${String(job.follow_up_count)} of ${page.limits.follow_ups}` : null),
+          fact('Next follow-up', job.due_at ? fmtDate(String(job.due_at)) : null),
+          fact('Next', job.next_step ? String(job.next_step) : null),
+        ),
+      ];
+      if (fitted || current.length) {
+        body.push(el('h3', undefined, 'Your application'));
+        if (fitted) {
+          body.push(
+            el(
+              'div',
+              { class: 'mail-in' },
+              el('strong', undefined, fitted.headline),
+              el('p', undefined, fitted.summary),
+              el('div', { class: 'head__actions' }, el('a', { class: 'btn btn--sm', href: `/api/jobs/${String(job.id)}/resume`, download: fitted.file_name }, 'Download the resume')),
+              el('details', undefined, el('summary', undefined, `The ${fitted.lines.reduce((n, e) => n + e.lines.length, 0)} lines in it`), entryList(fitted.lines)),
+            ),
+          );
+        }
+        if (current.length) body.push(draftRows(current));
+      }
+      if (mails.length) {
+        body.push(el('h3', undefined, 'What they wrote'));
+        for (const m of mails) {
+          body.push(el('div', { class: 'mail-in' }, el('div', { class: 'muted' }, `${JOB_MAIL_LABEL[m.kind] || m.kind} · ${m.sender} · ${fmtDateTime(m.received_at)}`), el('div', { class: 'mail-text' }, m.body)));
+        }
+      }
+      if (job.why) body.push(el('h3', undefined, 'Why it is here'), el('p', undefined, String(job.why)));
+      if (job.gap) body.push(el('h3', undefined, 'The honest gap'), el('p', undefined, String(job.gap)));
+      const parts = (job.score_parts || {}) as Record<string, { score: number; why: string } | undefined>;
+      const scored = Object.keys(page.weights).filter((k) => parts[k]);
+      if (scored.length) {
+        body.push(
+          el('h3', undefined, 'The score'),
+          el(
+            'ul',
+            { class: 'reason-list score-list' },
+            ...scored.map((k) =>
+              el('li', undefined, el('span', undefined, el('strong', undefined, PART_LABEL[k] || k), el('span', { class: 'row__sub' }, parts[k]?.why)), el('span', { class: 'score' }, el('strong', undefined, parts[k]?.score), el('span', { class: 'muted' }, ` × ${page.weights[k]}%`))),
+            ),
+          ),
+        );
+      }
+      if (job.notes) body.push(el('h3', undefined, 'Your note'), el('p', undefined, String(job.notes)));
+      if (job.post_text) body.push(el('details', undefined, el('summary', undefined, 'The post as it was when it was saved'), el('div', { class: 'mail-text' }, String(job.post_text))));
+
+      const foot: Child[] = [];
+      const jobId = String(job.id);
+      const move = (label: string, action: string, said: string, primary = false): HTMLElement =>
+        actButton(label, primary ? 'btn btn--primary' : 'btn btn--sm', () => careerAct(jobId, { action }, said));
+      if (job.is_sample) {
+        foot.push(el('span', { class: 'muted' }, 'Sample data. Nothing can be done with it.'));
+      } else {
+        const status = String(job.status);
+        if (status === 'saved') foot.push(sureButton('Not for me', 'Close it?', async () => { await careerAct(jobId, { action: 'withdrawn' }, 'Closed.'); }));
+        if (status === 'applied' || status === 'interview' || status === 'offer') {
+          foot.push(sureButton('I withdrew', 'Close it?', async () => { await careerAct(jobId, { action: 'withdrawn' }, 'Closed.'); }), move('They said no', 'rejected', 'Saved. On to the next one.'));
+        }
+        foot.push(el('button', { type: 'button', class: 'btn btn--sm', onClick: () => openJobNote(job) }, job.notes ? 'Change the note' : 'Add a note'));
+        if (status === 'saved') {
+          foot.push(el('button', { type: 'button', class: job.prepared_at ? 'btn btn--sm' : 'btn btn--primary', onClick: () => openPrepareForm(job) }, job.prepared_at ? 'Form questions or changes' : 'Prepare it'));
+          foot.push(move('I applied', 'applied', 'Good luck. Follow-ups count from today.', Boolean(job.prepared_at)));
+        }
+        if (status === 'applied') foot.push(move('Interview', 'interview', 'Nice. Saved as an interview.'));
+        if (status === 'applied' || status === 'interview') foot.push(move('Offer', 'offer', 'Congratulations. Saved as an offer.'));
+        if (status === 'interview') foot.push(actButton('Prepare for the interview', 'btn btn--primary', () => careerAct(`${jobId}/interview`, {}, 'On it. Look in Chats.')));
+      }
+      openDrawer(`${String(job.title)}, ${String(job.company)}`, body, foot);
+    }
+
+    function jobRows(jobs: Array<Record<string, unknown>>): HTMLElement {
+      const list = el('ul', { class: 'rows' });
+      for (const job of jobs) {
+        const state = jobState(job);
+        const unread = (detail.career as CareerPage).mail.some((m) => m.job_id === job.id && !m.handled);
+        list.append(
+          el(
+            'li',
+            undefined,
+            el(
+              'button',
+              { type: 'button', class: 'row', onClick: () => openJobDrawer(job) },
+              el(
+                'div',
+                { class: 'row__main' },
+                el('strong', undefined, `${String(job.title)}, ${String(job.company)}`, samplePill(job.is_sample), unread ? el('span', { class: 'pill pill--warn' }, 'They wrote') : null),
+                el('span', { class: 'row__sub' }, [job.place, job.pay].filter(Boolean).map(String).join(' · ') || 'Place and pay not said'),
+                el('span', { class: 'row__sub' }, String(job.next_step || job.gap || '')),
+              ),
+              el(
+                'div',
+                { class: 'row__side' },
+                el('span', { class: `pill ${state.pill}` }, state.label),
+                el('div', undefined, job.due_at ? `Next ${fmtDate(String(job.due_at))}` : job.score === null ? fmtDate(String(job.updated_at)) : `Score ${Number(job.score).toFixed(1)}`),
+              ),
+            ),
+          ),
+        );
+      }
+      return list;
+    }
+
+    function drawCareer(host: HTMLElement, page: CareerPage): void {
+      const busy = busyNotice(host);
+      const jobs = detail.work_items;
+      const toCheck = jobs.filter((j) => j.status === 'saved' && j.prepared_at);
+      const live = jobs.filter((j) => (j.status === 'saved' && !j.prepared_at) || ['applied', 'interview', 'offer'].includes(String(j.status)));
+      const closed = jobs.filter((j) => j.status === 'rejected' || j.status === 'withdrawn');
+      const messages = detail.drafts.filter((d) => d.handled && !isForm(d) && OPEN_DRAFT.includes(d.status));
+      const resume = resumeCard(page, busy);
+      const resumeFirst = !page.resume.approved || Boolean(page.resume.open);
+      if (resumeFirst) host.append(resume);
+      if (toCheck.length || !resumeFirst) {
+        host.append(
+          el(
+            'div',
+            { class: 'card' },
+            el('h2', undefined, 'Applications to check'),
+            toCheck.length
+              ? el('p', { class: 'muted' }, `Read it, submit the form yourself, then press "I applied". ${page.limits.waiting} can wait at once.`)
+              : el('p', { class: 'empty' }, 'Nothing waits for you.'),
+            toCheck.length ? jobRows(toCheck) : null,
+          ),
+        );
+      }
+      if (messages.length) host.append(el('div', { class: 'card' }, el('h2', undefined, 'Messages waiting on you'), draftRows(messages)));
+      host.append(
+        el(
+          'div',
+          { class: 'card' },
+          el('div', { class: 'card__head' }, el('h2', undefined, 'Jobs'), page.mailbox.connected ? checkMailButton('/api/jobs/check-mail') : null),
+          el('p', { class: page.mailbox.error ? 'error' : 'muted' }, mailboxText(page.mailbox)),
+          live.length ? jobRows(live) : el('p', { class: 'empty' }, 'No jobs yet. Switch on the routine that looks for them, or paste the link of a post in the chat.'),
+        ),
+      );
+      if (!resumeFirst) host.append(resume);
+      if (closed.length) host.append(el('details', { class: 'card fold' }, el('summary', undefined, `Closed (${closed.length})`), jobRows(closed)));
+
+      // Direct links such as #employee/career/waiting/job, for a look and for screenshots.
+      const letter = detail.drafts.find((d) => d.kind === 'letter' && d.status === 'waiting');
+      if (requestedSub === 'job' && (toCheck[0] || live[0])) openJobDrawer(toCheck[0] || live[0]);
+      else if (requestedSub === 'letter' && letter) openDraftDrawer(letter);
+      else if (requestedSub === 'lines' && (page.resume.open || page.resume.approved)) openResumeForm((page.resume.open || page.resume.approved) as Resume);
+    }
+
+    function drawOutreach(host: HTMLElement, page: OutreachPage): void {
+      busyNotice(host);
 
       const onHold = detail.work_items.filter((c) => c.hold);
       if (onHold.length) {
@@ -1818,31 +2315,7 @@
       );
 
       const box = page.mailbox;
-      const boxText = !box.connected
-        ? 'No mailbox is connected, so you tell it when someone answers.'
-        : box.error
-          ? `The mailbox could not be read. ${box.error}`
-          : box.checked_at
-            ? `Mailbox read ${fmtDateTime(box.checked_at)}.`
-            : 'The mailbox is read once an hour.';
-      const checkBtn = el(
-        'button',
-        {
-          type: 'button',
-          class: 'btn btn--sm',
-          onClick: async () => {
-            checkBtn.disabled = true;
-            try {
-              const res = await apiFetch<{ ok: boolean; found?: number; reason?: string }>('/api/outreach/check-mail', { method: 'POST', body: {} });
-              showToast(res.ok ? (res.found ? `${res.found} new.` : 'No new answers.') : res.reason || 'Could not read the mailbox.', !res.ok);
-            } catch (err) {
-              showToast(err instanceof Error ? err.message : 'Could not read the mailbox.', true);
-            }
-            await refreshWaiting();
-          },
-        },
-        'Check mail now',
-      );
+      const checkBtn = checkMailButton('/api/outreach/check-mail');
 
       const live = detail.work_items.filter((c) => c.status !== 'closed');
       const closed = detail.work_items.filter((c) => c.status === 'closed');
@@ -1885,7 +2358,7 @@
             el('h2', undefined, 'Companies'),
             el('div', { class: 'head__actions' }, box.connected ? checkBtn : null, el('button', { type: 'button', class: 'btn btn--sm', onClick: openAddCompany }, 'Add a company')),
           ),
-          el('p', { class: box.error ? 'error' : 'muted' }, boxText),
+          el('p', { class: box.error ? 'error' : 'muted' }, mailboxText(box)),
           live.length ? rowsOf(live) : el('p', { class: 'empty' }, 'No companies yet. Add one, or switch on the routine that finds them.'),
         ),
         numbersCard(page),
@@ -2786,7 +3259,8 @@
         }
 
         if (detail.outreach) drawOutreach(host, detail.outreach);
-        const waitingDrafts = detail.outreach ? [] : detail.drafts.filter((d) => d.status === 'waiting' || d.status === 'unsure');
+        if (detail.career) drawCareer(host, detail.career);
+        const waitingDrafts = detail.outreach || detail.career ? [] : detail.drafts.filter((d) => d.status === 'waiting' || d.status === 'unsure');
         if (waitingDrafts.length) {
           host.append(el('div', { class: 'card' }, el('h2', undefined, 'Drafts waiting on you'), draftRows(waitingDrafts)));
         }
@@ -3006,8 +3480,8 @@
             const target = detail.work_items.find((i) => i.verdict === 'build');
             if (target) openBuildBriefDrawer(target);
           }
-        } else if (detail.work_table && !detail.outreach && detail.work_items.length) {
-          const titles: Record<string, string> = { jobs: 'Roles', posts: 'Posts' };
+        } else if (detail.work_table && !detail.outreach && !detail.career && detail.work_items.length) {
+          const titles: Record<string, string> = { posts: 'Posts' };
           const wList = el('ul', { class: 'rows' });
           for (const item of detail.work_items) {
             const title = String(item.title || item.company || 'Item');
@@ -3086,7 +3560,7 @@
           );
         }
 
-        if (!openQs.length && !waitingDrafts.length && !wantedShots.length && !detail.work_items.length && !passedItems.length) {
+        if (!detail.career && !openQs.length && !waitingDrafts.length && !wantedShots.length && !detail.work_items.length && !passedItems.length) {
           host.append(
             el(
               'div',

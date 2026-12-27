@@ -281,6 +281,26 @@ You check the texts, submit the form on the company's site, and press I applied.
 
 It looks in the mailbox for answers first and updates the job: interview, offer or rejected. If nothing came after five to seven working days and there is a person to write to, it drafts a follow-up with something new in it. When you get an interview, it helps you prepare.
 
+#### Job sources fetched by the server (checked 2026-12-27)
+
+All are public feeds that need no key. Every job keeps the name of its source and a link to the page the source asks for. The 6-hour cache keeps the server under every limit below. The employee tells you when a source did not answer.
+
+| Source | Host | What it asks for |
+| --- | --- | --- |
+| Himalayas | `himalayas.app` | Visible credit, use its own apply link, do not pass the jobs on to other job boards |
+| Remotive | `remotive.com` | At most 4 fetches a day, name it and link back, do not pass the jobs on to other job boards |
+| Remote OK | `remoteok.com` | Name it and link back with a normal link, do not use its logo |
+| Jobicy | `jobicy.com` | At most one fetch an hour, keep its name and its link |
+| Arbeitnow | `www.arbeitnow.com` | Link back |
+| Hacker News, "Who is hiring" | `hn.algolia.com` | Same public API as above |
+| Greenhouse, Lever, Ashby | `boards-api.greenhouse.io`, `api.lever.co`, `api.eu.lever.co`, `api.ashbyhq.com` | The public job board APIs of the companies you named, up to 25 |
+
+If you turn this app into a public job board, read their terms again: what is fine for your own search is not fine for republishing.
+
+#### Your resume
+
+You upload a PDF or a text file, or paste the text. The employee turns it into lines, and you check, change and approve them. Only approved lines count as true. To read it, the file goes to Claude through your own API key. Each application picks from those lines, and the server compares every number and every tool it knows by name with them. It cannot judge a claim made in ordinary words, so read each text before you use it.
+
 #### What it needs from you first
 
 **Things:** your real resume, and an optional connected mailbox gateway if it may send approved emails and check for answers.
@@ -426,6 +446,10 @@ The server checks once a minute what is due.
 | `employee_drafts` | Every text that may go out, its approval fingerprint and send status |
 | `employee_questions` | Questions for you and your answers |
 | `passed_on` | Roles and companies already judged |
+| `resumes`, `resume_lines` | The resume you approved, and a newer one while you are still checking it, each with its lines |
+| `job_posts` | Job posts a search found, with the full text once opened |
+| `job_resumes` | The fitted PDF resume of each application |
+| `job_mail` | Emails received about your applications |
 | `jobs`, `outreach`, `research`, `posts`, `shots` | The work itself |
 | `outreach_mail` | Emails received from companies you wrote to |
 | `do_not_contact` | Companies that asked to stop and addresses that bounced. Deleting a company does not remove it from here |

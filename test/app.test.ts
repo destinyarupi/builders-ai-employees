@@ -150,7 +150,7 @@ test('health, brand settings, and strict auth boundaries', async () => {
     (await call('/api/team', { auth: false, headers: { Cookie: `bae=${Date.now() + 1e9}.forged` } })).status,
     401,
   );
-  assert.equal((await call('/avatars/researcher.svg', { auth: false })).status, 200);
+  assert.equal((await call('/avatars/researcher.webp', { auth: false })).status, 200);
 });
 
 test('brand loader validates settings file fields cleanly', () => {
@@ -434,7 +434,7 @@ test('a test-only fifth employee works by adding one definition', async () => {
     shortRole: 'Checks release notes and test gaps',
     whatItBrings: 'A weekly list of untested edge cases',
     whatOwnerDoes: 'Pick which test to add',
-    avatar: '/avatars/researcher.svg',
+    avatar: '/avatars/researcher.webp',
     needsAccounts: 'No accounts needed.',
     skills: ['qa-check'],
     tools: [],

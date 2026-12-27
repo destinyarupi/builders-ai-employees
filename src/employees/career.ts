@@ -7,10 +7,13 @@ export const career: EmployeeDefinition = {
   shortRole: 'Open jobs that fit, fitted resume, letter, and form answers',
   whatItBrings: 'Open jobs that fit, a fitted resume, a letter, answers for the form',
   whatOwnerDoes: 'Choose, then press submit on the form',
-  avatar: '/avatars/career.svg',
+  avatar: '/avatars/career.webp',
   needsAccounts: 'Upload your resume inside this employee page. A mailbox gateway is optional for follow-ups.',
   skills: ['job-search', 'application', 'interview'],
-  tools: ['search_jobs', 'read_job_post', 'score_job', 'list_resume_lines', 'make_resume', 'save_draft', 'check_mailbox'],
+  tools: [
+    'search_jobs', 'read_job_post', 'score_job', 'read_saved_job', 'open_resume', 'save_resume_lines', 'list_resume_lines',
+    'make_resume', 'save_draft', 'save_contact', 'check_mailbox', 'set_job_status',
+  ],
   routines: [
     {
       key: 'search',
@@ -18,15 +21,13 @@ export const career: EmployeeDefinition = {
       about: 'Searches public job boards and watched company pages, scores new posts, and prepares the best fits.',
       days: ['mon', 'tue', 'wed', 'thu', 'fri'],
       time: '07:30',
-      comingLater: 'Comes in a later part (Part 5: Career Manager).',
     },
     {
       key: 'follow',
       name: 'Follow up on applications',
-      about: 'Checks for replies, updates application status, and drafts follow-ups after 5 to 7 working days.',
+      about: 'Checks for replies, updates application status, and writes follow-ups after 5 working days.',
       days: ['mon', 'wed', 'fri'],
       time: '09:00',
-      comingLater: 'Comes in a later part (Part 5: Career Manager).',
     },
   ],
   noteLimits: {

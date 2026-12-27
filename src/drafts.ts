@@ -77,6 +77,9 @@ export interface DraftPolicy {
   revisePrompt: (draft: DraftRow, note: string) => string;
 }
 
+// Texts for a form that only the owner submits. They count as used when the owner presses "I applied".
+const FORM_KINDS = new Set(['letter', 'answers']);
+
 const policies = new Map<string, DraftPolicy>();
 
 export function registerPolicy(targetTable: string, policy: DraftPolicy): void {
@@ -133,7 +136,7 @@ export async function forPage(row: DraftRow): Promise<Record<string, unknown>> {
     return { ...shown, final_text: row.sent_text || row.body, fingerprint: null, problem: null, can_approve: false, handled: true };
   }
   const { text, account, fingerprint } = await composed(row, policy, db);
-  const byGateway = row.kind !== 'message' && gateway.isConfigured();
+  const byGateway = row.kind === 'email' && gateway.isConfigured();
   const problem = await policy.problem(row, db);
   return {
     ...shown,
@@ -205,7 +208,10 @@ export async function approve(rawId: string, body: Record<string, unknown>): Pro
   const policy = needPolicy(first);
   noSample(first);
   mustWait(first);
-  if (first.kind === 'message') {
+  if (FORM_KINDS.has(first.kind)) {
+    throw new HttpError(409, 'This belongs to an application form. Copy it, submit the form yourself, then press "I applied" on the job.');
+  }
+  if (first.kind !== 'email') {
     throw new HttpError(409, 'This one is not an email. Copy it, send it yourself, then press "I sent it".');
   }
   if (!gateway.isConfigured()) {
@@ -316,6 +322,7 @@ export async function sentByHand(rawId: string, body: Record<string, unknown>): 
   const draft = await load(id, db);
   noSample(draft);
   mustWait(draft);
+  if (FORM_KINDS.has(draft.kind)) throw new HttpError(409, 'Press "I applied" on the job when the form is out.');
   if (!sameFingerprint(body.fingerprint, (await composed(draft, needPolicy(draft), db)).fingerprint)) {
     throw new HttpError(409, CHANGED_MESSAGE);
   }
@@ -356,7 +363,7 @@ export async function edit(rawId: string, body: Record<string, unknown>): Promis
     }
     const next: DraftRow = { ...draft };
     if (body.body !== undefined) next.body = editedText(body.body, 'The text', 20_000, false);
-    if (body.subject !== undefined && draft.kind !== 'message') next.subject = editedText(body.subject, 'The subject', 200, true);
+    if (body.subject !== undefined && draft.kind === 'email') next.subject = editedText(body.subject, 'The subject', 200, true);
     if (body.recipient !== undefined) next.recipient = editedText(body.recipient, 'The receiver', 320, true);
     await policy.onEdited(next, client);
     next.flags = await policy.flags(next, client);
@@ -454,7 +461,7 @@ export async function saveNew(
     return rows[0].id as number;
   } catch (err) {
     if (err && typeof err === 'object' && (err as { code?: string }).code === '23505') {
-      throw new HttpError(409, 'There is already an open draft for this company.');
+      throw new HttpError(409, 'There is already an open draft like this one.');
     }
     throw err;
   }

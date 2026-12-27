@@ -7,7 +7,7 @@ export const outreach: EmployeeDefinition = {
   shortRole: 'Companies with a fresh reason to write and a first email',
   whatItBrings: 'Companies with a fresh reason to write to them, and the first email',
   whatOwnerDoes: 'Approve each email',
-  avatar: '/avatars/outreach.svg',
+  avatar: '/avatars/outreach.webp',
   needsAccounts: 'Works with Copy and "I sent it" right away. Add a postal address and an optional mailbox gateway to approve and send emails directly.',
   skills: ['outreach', 'first-email'],
   tools: ['save_company', 'save_draft', 'check_mailbox', 'weekly_numbers'],

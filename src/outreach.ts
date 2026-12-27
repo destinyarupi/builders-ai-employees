@@ -11,6 +11,8 @@ import { HttpError } from './http';
 import { STOP_LINE, newWords, returnDate, sortMail } from './mailsort';
 import type { MailKind } from './mailsort';
 import { normalizeQuoteText } from './proof';
+import { EMAIL_ADDRESS, count, loadOwner, optional, ownerWords, str, text, today } from './owner';
+import type { Owner } from './owner';
 import * as settings from './settings';
 import * as checks from './textchecks';
 import type { RoleToolContext, RoleToolHandler } from './tools';
@@ -76,43 +78,8 @@ interface MailRow {
   received_at: Date;
 }
 
-// --- The owner's answers, read through the same connection as the change they guard ---
-
-interface Owner {
-  employeeId: string;
-  name: string;
-  profile: string;
-  neverWrite: string;
-  timezone: string;
-  answers: Record<string, string>;
-}
-
 export function outreachEmployeeId(): string {
   return listEmployees().find((e) => e.workTable === 'outreach')?.id || 'outreach';
-}
-
-async function loadOwner(client: Queryable, employeeId = outreachEmployeeId()): Promise<Owner> {
-  const { rows } = await client.query("SELECT key, value FROM settings WHERE key LIKE 'general.%' OR key LIKE 'emp.%.q.%'");
-  const map = new Map((rows as Array<{ key: string; value: string }>).map((r) => [r.key, r.value]));
-  const prefix = `emp.${employeeId}.q.`;
-  const answers: Record<string, string> = {};
-  for (const [k, v] of map) if (k.startsWith(prefix)) answers[k.slice(prefix.length)] = v.trim();
-  return {
-    employeeId,
-    name: (map.get('general.owner_name') || '').trim(),
-    profile: map.get('general.owner_profile') || '',
-    neverWrite: map.get('general.never_write') || '',
-    timezone: map.get('general.timezone') || 'UTC',
-    answers,
-  };
-}
-
-function today(timezone: string): string {
-  try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-  } catch {
-    return new Date().toISOString().slice(0, 10);
-  }
 }
 
 async function getCompany(id: number, client: Queryable, lock = false): Promise<CompanyRow> {
@@ -277,7 +244,7 @@ export async function syncMailbox(companyId?: number): Promise<MailboxState> {
      ORDER BY id`,
     [companyId ?? null],
   );
-  const owner = await loadOwner(db);
+  const owner = await loadOwner(db, outreachEmployeeId());
   const own = (owner.answers.from_account || '').toLowerCase();
   let found = 0;
   for (let i = 0; i < rows.length; i += COMPANIES_PER_SEARCH) {
@@ -343,8 +310,6 @@ async function newestAnswer(companyId: number, client: Queryable): Promise<MailR
 function signatureOf(owner: Owner): string {
   return owner.answers.signature || owner.name;
 }
-
-const EMAIL_ADDRESS = /^[a-z0-9._%+'-]+@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i;
 
 function reasonTooOld(company: CompanyRow, owner: Owner): string | null {
   if (!company.reason_kind || !company.reason_on) return 'This company has no dated reason to write.';
@@ -539,20 +504,6 @@ async function draftFlags(
 
 // --- Tools ---
 
-function text(value: unknown, field: string, max: number, min = 1): string {
-  if (typeof value !== 'string' || value.trim().length < min) {
-    throw new HttpError(400, `${field} is required${min > 1 ? ` (at least ${min} characters)` : ''}.`);
-  }
-  const out = value.replace(/\r\n?/g, '\n').trim();
-  if (out.length > max) throw new HttpError(400, `${field} must be ${max} characters or fewer.`);
-  return out;
-}
-
-function optional(value: unknown, field: string, max: number): string | null {
-  if (value === undefined || value === null || value === '') return null;
-  return text(value, field, max);
-}
-
 const COUNTRY_WORDS: Record<string, string[]> = {
   GB: ['uk', 'u.k.', 'united kingdom', 'great britain', 'britain', 'england', 'scotland', 'wales', 'northern ireland'],
   US: ['usa', 'us', 'u.s.', 'u.s.a.', 'united states', 'america', 'the states'],
@@ -576,10 +527,6 @@ function weeklyLimit(owner: Owner): number {
   return Number.isFinite(n) && n >= 0 && owner.answers.weekly_companies ? Math.min(n, 50) : DEFAULT_WEEKLY_COMPANIES;
 }
 
-async function count(client: Queryable, sql: string, params: unknown[] = []): Promise<number> {
-  return Number((await client.query(sql, params)).rows[0].n);
-}
-
 const savedThisWeek = (client: Queryable): Promise<number> =>
   count(client, "SELECT count(*)::int AS n FROM outreach WHERE is_sample = false AND added_by_owner = false AND created_at > now() - interval '7 days'");
 
@@ -589,17 +536,6 @@ const waitingCompanies = (client: Queryable): Promise<number> =>
     `SELECT count(DISTINCT target_id)::int AS n FROM employee_drafts
      WHERE target_table = 'outreach' AND is_sample = false AND status IN ('waiting', 'returned', 'sending', 'unsure')`,
   );
-
-// What the owner wrote in this chat. A routine prompt is not the owner typing.
-async function ownerWords(chatId: number): Promise<string> {
-  const { rows } = await db.query<{ question: string }>(
-    `SELECT c.question FROM employee_chats c
-     WHERE c.routine_key IS NULL AND c.draft_id IS NULL AND c.id <= $1
-       AND (c.id = $1 OR c.thread_id = (SELECT thread_id FROM employee_chats WHERE id = $1))`,
-    [chatId],
-  );
-  return rows.map((r) => r.question).join('\n');
-}
 
 async function saveCompany(input: Record<string, unknown>, ctx: RoleToolContext): Promise<string> {
   const owner = await loadOwner(db, ctx.employeeId);
@@ -1002,8 +938,6 @@ export function numbersText(n: WeeklyNumbers): string {
   ].join('\n');
 }
 
-const str = (description: string): Record<string, unknown> => ({ type: 'string', description });
-
 export function buildOutreachTools(): Record<string, RoleToolHandler> {
   return {
     save_company: {
@@ -1099,7 +1033,7 @@ export async function skipReason(routineKey: string): Promise<{ text: string; fa
     const due = await count(db, `SELECT count(*)::int AS n FROM outreach WHERE ${DUE} AND ${NO_OPEN_DRAFT}`);
     return due ? null : skip('No follow-ups are due and nobody is waiting for an answer.');
   }
-  const owner = await loadOwner(db);
+  const owner = await loadOwner(db, outreachEmployeeId());
   if (!owner.answers.target_group) return skip('Say which group of businesses it should look for first, on the setup page.');
   if ((await waitingCompanies(db)) >= MAX_WAITING_COMPANIES) {
     return skip(`${MAX_WAITING_COMPANIES} companies already have a draft waiting for you.`);
@@ -1129,7 +1063,7 @@ export async function addCompany(body: Record<string, unknown>): Promise<Record<
   const who = { company: name, domain, email };
   return db.transaction(async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext('outreach.save_company'))");
-    const closed = (await closedReason(who, client)) || neverReason(who, await loadOwner(client));
+    const closed = (await closedReason(who, client)) || neverReason(who, await loadOwner(client, outreachEmployeeId()));
     if (closed) throw new HttpError(409, closed);
     const known = await client.query(
       'SELECT company, status FROM outreach WHERE is_sample = false AND (domain = $1 OR name_key = $2) LIMIT 1',

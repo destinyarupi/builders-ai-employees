@@ -11,6 +11,7 @@ import * as drafts from './drafts';
 import { getEmployee, listEmployees } from './employees';
 import type { EmployeeDefinition } from './employees';
 import { HttpError, errorMessage, isHttpError } from './http';
+import { buildCareerTools } from './career';
 import { buildOutreachTools } from './outreach';
 import { ProofTracker } from './proof';
 import { buildResearcherTools, releaseClaimedOwnerIdea } from './researcher';
@@ -65,6 +66,7 @@ interface TurnState {
   effort: EffortLevel;
   colleagueQuestions: number;
   proof: ProofTracker;
+  attachments: Array<Record<string, unknown>>;
   say: (label: string, record?: boolean) => Promise<void>;
   bill: {
     before: () => Promise<void>;
@@ -546,7 +548,9 @@ function buildToolsFor(emp: EmployeeDefinition, mayAskColleague: boolean): Recor
   }
 
   // Register role-specific tools declared on the employee definition.
-  const roleRegistry = { ...buildResearcherTools(), ...buildOutreachTools() };
+  // Two employees may each have their own tool with the same name, so the lists stay apart.
+  const roleRegistry =
+    emp.workTable === 'jobs' ? buildCareerTools() : emp.workTable === 'outreach' ? buildOutreachTools() : buildResearcherTools();
   for (const toolName of emp.tools) {
     const handler = roleRegistry[toolName];
     if (!handler) continue;
@@ -561,6 +565,7 @@ function buildToolsFor(emp: EmployeeDefinition, mayAskColleague: boolean): Recor
           deep: turn.model === config.brand.models.deep,
           proof: turn.proof,
           markOutsideText,
+          attach: (block) => turn.attachments.push(block),
         }),
     };
   }
@@ -604,8 +609,10 @@ async function runSingleTool(
     const input = (call.input || {}) as Record<string, unknown>;
     validateAllowedKeys(input, handler.spec);
     await turn.say(handler.doing(input), true);
-    const out = await handler.run(input, turn);
-    return { ...baseResult, content: truncateToolResult(out) };
+    turn.attachments = [];
+    const out = truncateToolResult(await handler.run(input, turn));
+    if (!turn.attachments.length) return { ...baseResult, content: out };
+    return { ...baseResult, content: [{ type: 'text', text: out }, ...turn.attachments] };
   } catch (err) {
     if (!isHttpError(err)) {
       console.error('employee tool failed:', name, redactSecrets(errorMessage(err)));
@@ -653,6 +660,7 @@ export async function runToolLoop(
     effort: 'medium',
     colleagueQuestions: 0,
     proof: new ProofTracker(),
+    attachments: [],
     say: options.say,
     bill: options.bill,
   };

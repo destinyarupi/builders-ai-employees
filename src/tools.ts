@@ -11,6 +11,8 @@ export interface RoleToolContext {
   deep: boolean;
   proof: ProofTracker;
   markOutsideText: (source: string, content: string) => string;
+  // Hands Claude a file next to the words of the answer, such as the owner's resume.
+  attach?: (block: Record<string, unknown>) => void;
 }
 
 export interface RoleToolHandler {

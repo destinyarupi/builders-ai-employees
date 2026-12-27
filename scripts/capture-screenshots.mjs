@@ -183,8 +183,12 @@ async function main() {
     await snap('research-brief-dark-1440.png', 1440, 900, '#employee/researcher/waiting/brief', 'dark');
     await snap('research-brief-phone-390.png', 390, 844, '#employee/researcher/waiting/brief', 'light');
 
-    // Part 4: the company list with weekly numbers, and drafts to approve (light, dark, phone).
+    // Career: resume, applications, one job. Outreach: companies, numbers, drafts to approve.
     for (const [name, hash] of [
+      ['career', '#employee/career/waiting'],
+      ['career-job', '#employee/career/waiting/job'],
+      ['career-letter', '#employee/career/waiting/letter'],
+      ['career-lines', '#employee/career/waiting/lines'],
       ['outreach', '#employee/outreach/waiting'],
       ['draft-waiting', '#employee/outreach/waiting/draft'],
       ['draft-flagged', '#employee/outreach/waiting/flagged'],
